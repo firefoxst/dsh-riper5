@@ -252,3 +252,15 @@ test("an empty or unknown sentence resolves to no mode", () => {
 	assert.equal(resolveModePhrase(null), null);
 	assert.equal(resolveModePhrase("继续"), null);
 });
+
+test("the research, innovate and off sentences also advance", () => {
+	assert.equal(resolveModePhrase("进入研究模式"), "RESEARCH");
+	assert.equal(resolveModePhrase("进入创新模式"), "INNOVATE");
+	assert.equal(resolveModePhrase("退出"), "OFF");
+	assert.equal(resolveModePhrase("退出。"), "OFF");
+});
+
+test("a negated or extended off sentence stays a normal request", () => {
+	assert.equal(resolveModePhrase("不要退出"), null);
+	assert.equal(resolveModePhrase("退出这个目录"), null);
+});
