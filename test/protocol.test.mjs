@@ -264,3 +264,50 @@ test("a negated or extended off sentence stays a normal request", () => {
 	assert.equal(resolveModePhrase("不要退出"), null);
 	assert.equal(resolveModePhrase("退出这个目录"), null);
 });
+
+test("file lines under steps form the contract without a change block", () => {
+	const text = plan([
+		"# Plan",
+		"## 目标",
+		"goal",
+		"## 步骤",
+		"1. 改 a.ts",
+		"- 文件：a.ts",
+		"2. 改 b.ts",
+		"- 文件：b.ts",
+		"## 验证方式",
+		"check"
+	]);
+	assert.deepEqual(validatePlan(text).files, ["a.ts", "b.ts"]);
+});
+
+test("file lines in both places merge into one contract", () => {
+	const text = plan([
+		"# Plan",
+		"## 目标",
+		"goal",
+		"## 步骤",
+		"1. 改 a.ts",
+		"- 文件：a.ts",
+		"## 验证方式",
+		"check",
+		"[更改规划]",
+		"- 文件：b.ts",
+		"- 文件：a.ts"
+	]);
+	assert.deepEqual(validatePlan(text).files, ["a.ts", "b.ts"]);
+});
+
+test("a file line in the goal section is still rejected", () => {
+	const text = plan([
+		"# Plan",
+		"## 目标",
+		"- 文件：a.ts",
+		"goal",
+		"## 步骤",
+		"1. do the work",
+		"## 验证方式",
+		"check"
+	]);
+	assert.throws(() => validatePlan(text), /步骤/u);
+});

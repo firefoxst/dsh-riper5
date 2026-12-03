@@ -143,15 +143,13 @@ test("implementation reviews replace findings and append a review audit entry", 
 	assert.equal(state.audit.at(-1).kind, "review");
 });
 
-test("notices are stored, survive a mode change, and clear on a new plan or OFF", () => {
+test("notices are stored, cleared by any mode change, and cleared on a new plan", () => {
 	const noticed = applyNotice(initialState(), { text: "上一条消息已被消费" });
 	assert.equal(noticed.notice, "上一条消息已被消费");
 	const modeChanged = applyMode(noticed, { mode: "RESEARCH" });
-	assert.equal(modeChanged.notice, "上一条消息已被消费");
+	assert.equal(modeChanged.notice, null);
 	const planned = applyPlan(modeChanged, { planId: "p1", hash: "h", files: ["a.js"], text: "# plan" });
 	assert.equal(planned.notice, null);
-	const off = applyMode(noticed, { mode: "OFF" });
-	assert.equal(off.notice, null);
 });
 
 test("compactFindings caps the list, keeps blockers first, and truncates evidence", () => {
