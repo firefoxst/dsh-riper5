@@ -116,7 +116,7 @@ dsh --profile web --dump-config | grep -n riper5
 ```text
 /mode               显示当前模式、planId、契约文件、沙箱
 /mode research      切换模式（也支持 研究/创新/规划/执行/评审/关闭，大小写不敏感）
-/mode execute       仅当存在已批准的契约时可用
+/mode execute       有草稿时批准草稿并进入 EXECUTE；否则提示先在 PLAN 提交计划
 /mode review        只能从 EXECUTE 进入
 /mode off           退出并还原
 ```
@@ -128,6 +128,8 @@ dsh --profile web --dump-config | grep -n riper5
 - `进入执行模式`：已有草稿计划（提交后被取消审批或选择“继续完善”留下的那条）时视为批准，立即进入 EXECUTE；没有草稿则只写提示、不切换；
 - `进入审查模式`：仅从 EXECUTE 可进，进入后本回合调用 `submit_review`；
 - `退出`：等同 `/mode off`，还原沙箱、终止本会话后台任务并关闭终端。
+
+近似整句（如「进入规划模式。再改一下插件」）不会切换，但会在状态里留下提示，告诉用户单独发送该句或执行 `/mode`；精确整句的行为不变。
 
 审批卡片等待期间直接回复“同意/可以/按规划执行”视为批准（`autoApproveText`）；审批卡打开时上述几句不生效，避免抢答。
 
@@ -141,9 +143,9 @@ dsh --profile web --dump-config | grep -n riper5
 4. 待改文件写成 `- 文件：相对或绝对路径` 行（支持反引号，一行多个用顿号分隔）；可以写在该步骤下方，也可以集中放在可选的 `[更改规划]` 段，两处都写时取并集；
 5. 文件行只能出现在 `## 步骤` 或 `[更改规划]` 段；代码围栏里的示例不会被当成契约或步骤。
 
-校验通过后**不会立刻弹人工审批**：插件先启动一个全新的独立审查员（默认 `spawn`，不继承父上下文），把计划正文作为数据交给它，只读取 `findings`。任一 `blocker` 把审查结果写入 storage 记录的 `lastFindings` 与 `audit`，并作为工具错误退回，计划不会进入人工审批；没有 blocker 才把计划写入 storage 记录（含文件列表、sha256 摘要和计划正文）并弹出审批：**Approve** 后立即进入 EXECUTE；**Keep planning** 把反馈作为结构化工具结果交还给模型继续修订。批准自批准时刻起长期有效，直到离开 EXECUTE、`/mode off` 或重新提交计划。0.6.0 起独立审查只跑**本次 PLAN 阶段的首版**：修订版默认跳过并在审批卡与工具返回里标注；`propose_plan` 的 `review` 参数可取 `auto|always|never` 覆盖。
+校验通过后**不会立刻弹人工审批**：插件先启动一个全新的独立审查员（默认 `spawn`，不继承父上下文），把计划正文作为数据交给它，只读取 `findings`。任一 `blocker` 把审查结果写入 storage 记录的 `lastFindings` 与 `audit`，并作为工具错误退回，计划不会进入人工审批；没有 blocker 才把计划写入 storage 记录（含文件列表、sha256 摘要和计划正文）并弹出审批：**Approve** 后立即进入 EXECUTE；**Keep planning** 把反馈作为结构化工具结果交还给模型继续修订。批准自批准时刻起长期有效，直到离开 EXECUTE、`/mode off` 或重新提交计划。0.7.2 起独立审查按计划正文哈希执行：同一正文重复提交沿用上次审查记录，正文一改就重新审查；模型不能再用参数关闭审查。
 
-审查员被要求只读、不得改文件、不得再委派，也不得调用 `propose_plan` / `submit_review`；父代理不能自己填写审查结论。审查失败、超时、provider 不支持结构化输出时，计划提交失败关闭。
+审查员被要求只读、不得改文件、不得再委派，也不得调用 `propose_plan` / `submit_review`；父代理不能自己填写审查结论。独立审查失败、超时、provider 不支持结构化输出时，计划仍会进入人工审批，但审批卡与工具返回会标注“未经独立审查”；`submit_review` 仍失败关闭。
 
 仓库根的 `AGENTS.md` 记录了上下文预算纪律（只读片段、精确 Inspect、批量 `run_code`、会话卫生），用于压低同一任务消耗的 token；它只约束工作方式，不改变本插件的闸门。
 
@@ -162,7 +164,7 @@ dsh --profile web --dump-config | grep -n riper5
 ## 生命周期
 
 - **初始化**：会话第一次 `agent/pre-step` 时写入初始状态（默认 RESEARCH），并记录 engage 前的沙箱模式（`sandboxBefore`）。放在 pre-step 而不是 `agent/created`，是为了和 permission-presets 的初始化顺序解耦。
-- **持久化**：每次状态变更同步更新内存，并按会话串行排入 `storageDomain` 的写入链（`~/.dsh/storages/riper5/sessions/`）；`planSubmissions`、`lastFindings`、`notice` 都在记录里。写入失败会在 `/mode` 状态里显示；没有 `storageDomain` 服务时降级为仅内存，重启后回到 RESEARCH（只读，不会放开闸门）。
+- **持久化**：每次状态变更同步更新内存，并按会话串行排入 `storageDomain` 的写入链（`~/.dsh/storages/riper5/sessions/`）；`lastReviewedHash`、`lastFindings`、`notice` 都在记录里。写入失败会在 `/mode` 状态里显示；没有 `storageDomain` 服务时降级为仅内存，重启后回到 RESEARCH（只读，不会放开闸门）。
 - **变更时机**：切模式立即生效；turn 正在进行时 `/mode` 命令会被拒绝并提示“本步结束后再切”（0.6.0 移除了 pending 排队）；文本触发不经过该检查，见“使用”。
 - **子代理**：`agent/created` 之后子代理第一步继承父代理当前模式（含 EXECUTE 的 planId/契约）；父代理一旦降级为只读模式，所有存活子代理被钉为只读并清空它们的 planId。
 - **fork**：fork 产物是新的会话 id，没有继承的状态记录，第一步就是 RESEARCH；即使万一存在带批准的记录（`isSeeded===true`），EXECUTE 也会降为 PLAN 并清空 planId/契约。
@@ -182,7 +184,7 @@ dsh --profile web --dump-config | grep -n riper5
 | 9 | fork 会话 | planId 作废 | ⏳ 待重启后复测 |
 | 10 | 子代理 | 继承父模式；父降级后只读 | ⏳ 待重启后复测 |
 | 11 | `/mode off` | 沙箱还原（含 danger-full-access） | ◑ 部分（2026-11-25：job 已回收、沙箱还原为 workspace-write 已实测；`danger-full-access` 起点未测，终端回收因本部署无 PTY 后端未验） |
-| 12 | `node --test`（受限沙箱用 `--test-isolation=none`） | 协议、闸门、状态、审查纯函数测试全绿 | ✅ 37/37（工作区副本，2026-11-25） |
+| 12 | `node --test`（受限沙箱用 `--test-isolation=none`） | 协议、闸门、状态、审查、配置、修复脚本纯函数测试全绿 | ✅ 75/75（工作区，2026-12-05） |
 | 13 | 计划含 blocker | 独立审查员先否决；不弹人工审批；无计划记录 | ✅ 实测（2026-11-25 连续 5 次提交各被判 1 个 blocker：`propose_plan` 抛“独立审查未通过”，未进入人工审批、未生成 planId） |
 | 14 | 实施审查 | `submit_review` 启动新审查员；父代理不能传结论/findings | ⏳ 待重启后复测 |
 | 15 | 审查员越权 | 审查员调用 subagent/propose_plan/submit_review 被拒 | ⏳ 待重启后复测 |
@@ -195,6 +197,8 @@ dsh --profile web --dump-config | grep -n riper5
 4–11、13–19 需重启 `dsh web` 后按顺序复测，实测记录（命令、输出、时间）保存在本机 `.riper5-work/record/acceptance-log.md`（含真实路径，不入库）；未实测前不得声称通过。
 
 **2026-11-25 轮次**：同一份代码经 `@local/dsh-riper5-bundle` 装进 `desktop` profile 后按 11 项清单复测（EXECUTE → OFF，中途一次整进程重启），逐项命令、输出与结论见本机验收记录同轮次（不入库）。实测通过：第 4、8、12、13、17、18 项；部分通过：第 3、11 项（说明见日志“观察”）；未执行：第 16、19 项。未实测前不打 ✅。
+
+**2026-12-05 轮次（0.7.2）**：只跑仓库单测（75 passed / 0 failed）与仓库内脚本检查；未重装插件、未重启进程。上表第 3、5、6、7、9、10、14、15、16、19 项仍为未复测，不得声称通过。
 
 ## 与规划（PLAN-v2）的偏差
 
@@ -211,7 +215,7 @@ dsh --profile web --dump-config | grep -n riper5
 
 ## 数据与升级
 
-- 状态文件：`~/.dsh/storages/riper5/sessions/<会话id>.json`（storage domain，域版本 1，`per-record` 布局）。0.4.0 新增 `pending`、`approvedAt`、`lastFindings`、`lastReviewKind`、`notice`、`updatedAt`；`normalizeState` 给旧记录补默认值，域版本保持 1。0.5.0 移除 `approvedAt`（批准不再按时间失效）：旧记录里的该字段会被 `normalizeState` 丢弃，不影响已有批准的有效性；域版本仍为 1。0.6.0 移除 `pending` 与 `autoSwitch`（切模式立即生效、只认 `/mode`），新增 `planSubmissions`（只审首版）；旧记录缺该字段时按 0 处理。
+- 状态文件：`~/.dsh/storages/riper5/sessions/<会话id>.json`（storage domain，域版本 1，`per-record` 布局）。0.4.0 新增 `pending`、`approvedAt`、`lastFindings`、`lastReviewKind`、`notice`、`updatedAt`；`normalizeState` 给旧记录补默认值，域版本保持 1。0.5.0 移除 `approvedAt`（批准不再按时间失效）：旧记录里的该字段会被 `normalizeState` 丢弃，不影响已有批准的有效性；域版本仍为 1。0.6.0 移除 `pending` 与 `autoSwitch`（切模式立即生效、只认 `/mode`），新增 `planSubmissions`（只审首版）。0.7.2 移除 `planSubmissions`，新增 `lastReviewedHash`（按正文哈希审查）；旧记录缺该字段时按 null 处理。
 - 从 0.2.0 升级：旧会话日志里的 `riper/*` 事件不再被读取，升级后这些会话回到 RESEARCH（只读）。**如果旧日志里的 `riper/*` 事件缺少 `ignorable: true`，DSH 会拒绝打开整个会话**；修复办法是给这些事件补上该标记（本仓库另附 `tools/repair-session-log.mjs`，见下），或直接删掉这些事件行不可取（会破坏 seq 连续性）。0.4.0 不写任何 `riper/*` 事件，只写 Harness 原生 `sandbox/mode`。
 - 存储记录损坏只会让该会话回到 RESEARCH：记录 schema 用宽容的 `parse`，坏记录不会拖垮整个域。
 
@@ -227,10 +231,12 @@ node tools/repair-session-log.mjs "<DSH_HOME>/sessions/<project>/<session-id>/se
 - **审查员看不到对话**：它只拿到计划正文、契约文件、cwd 和 `focus`，必须自己读工作区；因此审查质量取决于仓库可读性，且每次审查都会消耗一个子代理。`reviewTimeoutMs` 默认 10 分钟，超时即失败。
 - **审查员只读但仍有读权限**：它继承会话的沙箱/文件策略；请用只读或最小权限运行审查，避免把秘密文件暴露给不需要的 reviewer。
 - **`shell` 不受契约约束**：契约只校验 `write`/`edit`/`apply_patch`；`bash`/`pwsh`/`powershell` 的写副作用不在契约内（只受沙箱约束）。RESEARCH 下只读来自沙箱；`manageSandbox:false` 或沙箱本身可写时 shell 重定向仍可能落盘。要完全封死请开 `strictBash: true`，或让部署 deny 掉非 EXECUTE 的 shell。
+- **`run_code` 不受契约约束**：EXECUTE 下 PTC 的 `run_code` 可在 workspace-write 沙箱内写契约外路径；契约只覆盖 `write`/`edit`/`apply_patch`。需要严格锁定时用 `denyTools` 关掉它，或不用 PTC 执行器。
 - **契约只锁路径、不锁内容**：批准的是文件名清单，同文件内的任意改动（含整体重写）不会被拦，也没有内容哈希。
-- **只读模式会禁掉构建/测试写盘**：`manageSandbox: true` 时非 EXECUTE 的沙箱是 read-only，`npm test` 写快照/coverage 之类会失败；需要时用 `/mode off` 或关掉 `manageSandbox`。
+- **只读模式会禁掉构建/测试写盘**：`manageSandbox: true` 时非 EXECUTE 的沙箱是 read-only，`npm test` 写快照/coverage 之类会失败；需要时用 `/mode off` 或关掉 `manageSandbox`。独立审查员同样在只读沙箱里运行，写盘类验证无法执行，会记为 `info` 并标注“未验证”。
 - **契约含工作区外路径**：EXECUTE 沙箱为 `workspace-write`，写工作区外文件仍需宿主提权审批；审批卡会提前提示。
 - **状态持久化是尽力而为**：写入按会话串行、失败会显示在 `/mode` 状态里，但没有 WAL；进程被强杀时最后一次写入可能丢失。没有 `storageDomain` 时只保存在内存，重启回到 RESEARCH（只读）。
+- **storageDomain 挂载顺序**：插件在 apply 时通过 `inner.get("storageDomain")` 读取该服务；若部署把 storage-domain 排在插件之后挂载，本次进程只保留内存状态（重启回 RESEARCH）。部署应保证 storage-domain 在插件之前挂载。
 - **`terminal_list`/`terminal_read` 与 `mcpReadOnlyTools` 白名单**：只读模式可读，`terminal_open/send/signal/close` 仍被拒绝；MCP 默认全拒，白名单需显式配置。
 - **`revokeRunningWork`**：默认 true，离开 EXECUTE 时终止子代理 job 并关闭其终端；设为 false 会保留已运行进程，闸门只约束之后的调用。
 - **`run_code`**：非 EXECUTE 时只有解析到的真实沙箱为 `read-only` 才放行；`danger-full-access`（以及 `manageSandbox:false` 下的可写沙箱）一律拒绝，防止绕过只读闸。
@@ -258,10 +264,20 @@ dsh --profile <profile> --dump-config | grep -n riper5
 
 用 Plugins 页卸载时选择 Remove。需要彻底清理时，可再删除会话状态目录 `~/.dsh/storages/riper5/`（可选；删除后这些会话回到 RESEARCH）。
 
+## 0.7.2 变更（2026-12-05）
+
+- 修复 `tools/repair-session-log.mjs` 的参数解析：单文件调用不再退化为全目录扫描，新增 `--help`；脚本导出 `parseArgs`/`repairText` 并带单测。
+- `/mode execute` 现在会批准已存在的草稿计划（`hasDraftPlan`），与文本通道共用 `approveDraft`；无提问通道时的报错改为可行路径。
+- 契约路径改按 `workingDirectory.get(session)` 的有效目录解析，回退 `session.header.cwd`；离开 PLAN 后 `cd` 不再改变契约的匹配含义。
+- 独立审查改为按计划正文哈希：已通过审查的同一正文跳过复审，正文变化或上次被 blocker 否决则重新审查；删除 `propose_plan` 的 `review` 参数，模型无法自行关闭审查。
+- 审查员提示词围栏按哈希生成并避开正文中的闭合标记；只读沙箱无法执行的写盘类验证记为 `info`。
+- 文本批准的提示改为在进入 EXECUTE 之后写入；近似整句（如“进入规划模式。改插件”）会给出 `/mode` 提示而不是静默。
+- 清理死常量、不可达的 OFF 分支与恒真判断；新增配置/修复脚本/哈希审查/围栏/近似文本单测（75 passed）。
+
 ## 本机迁移记录（2026-11-26）
 
 - 包结构：`package.json` 增加 `dsh.bundle.patch`；补丁层改为自引用包名，不再包含绝对 file URL；新增 `locale/` 与 `icon.svg`。
-- 单元测试：`node --test --test-isolation=none` → 40 passed / 0 failed（受限沙箱跑法）。
+- 单元测试：`node --test --test-isolation=none` → 75 passed / 0 failed（受限沙箱跑法，2026-12-05）。
 - 本机 `desktop` profile：移除旧 `@local/dsh-riper5-bundle` 后，从本地目录安装 `dsh-riper5@0.7.0`，`list_plugins` 中 `riper5` 行为 `enabled / active`，说明自引用包名可解析。
 - 2026-11-26：改钉 GitHub 源 `github:firefoxst/dsh-riper5#473d515`，pnpm 从 codeload tarball 落地，`node_modules/dsh-riper5` 是真实目录、版本 0.7.0（不再是 link）。CLI 安装未自动选中 bundle，需在 Plugins 页启用。
 - 2026-11-26 验证：`desktop` profile 启用后 `/mode` 返回 `RESEARCH`、`状态存储：持久化`、`沙箱：read-only（engage 前：workspace-write）`；同一会话在浏览器 GUI 里打开同样生效（浏览器视图仍属 `desktop` profile）。

@@ -1,6 +1,6 @@
 {
   "name": "dsh-riper5",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "RIPER-5 session state machine for DeepSeek Harness: storage-backed modes, a tool guard, a sandbox gate, and an approval/review protocol.",
   "type": "module",
   "main": "lib/index.js",
@@ -17,6 +17,7 @@
     "test",
     "tools",
     "locale",
+    "docs",
     "cordis.patch.yml",
     "icon.svg",
     "README.md"
@@ -38,6 +39,6 @@
   ],
   "license": "MIT",
   "scripts": {
-    "test": "node --test"
+    "test": "node --test --test-isolation=none"
   }
 }

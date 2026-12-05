@@ -20,14 +20,20 @@
  *
  * Usage:
  *   node repair-session-log.mjs <log> [--apply] [--prefixes riper/,other/]
- *   node repair-session-log.mjs --scan [<root>]
+ *   node repair-session-log.mjs --scan [<root>] [--apply] [--prefixes ...]
+ *   node repair-session-log.mjs --help
  *
- * `--scan` (default root: ~/.dsh/sessions) only reports which logs carry
- * non-ignorable foreign events; it writes nothing.
+ * A positional argument is one log file. Only `--scan` turns one positional
+ * argument into the sessions root; without `--scan` an empty argument list
+ * prints the usage instead of silently scanning the default root.
+ *
+ * `--scan` (default root: ~/.dsh/sessions) reports which logs carry
+ * non-ignorable foreign events; it writes nothing without `--apply`.
  *
  * Node ≥ 24 is required for the built-in Zstandard API.
  */
 import { closeSync, copyFileSync, fsyncSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { constants as zlibConstants, zstdCompressSync, zstdDecompressSync } from "node:zlib";
@@ -74,7 +80,7 @@ function frameBounds(buffer, start) {
 }
 
 /** @returns {{start: number, end: number, checksum: boolean}[]} Every frame. */
-function splitFrames(buffer) {
+export function splitFrames(buffer) {
 	const frames = [];
 	let pos = 0;
 	while (pos < buffer.length) {
@@ -99,7 +105,7 @@ function decodeFrame(buffer, frame) {
  * @param {string[]} prefixes - Event-type prefixes to mark.
  * @returns {{fixed: number, text: string}} Fixed count and rewritten text.
  */
-function repairFrame(text, prefixes) {
+export function repairText(text, prefixes) {
 	const rows = [];
 	let fixed = 0;
 	for (const line of text.split("\n")) {
@@ -157,7 +163,7 @@ function repairFile(file, prefixes, apply) {
 	let changedFrames = 0;
 	let fixed = 0;
 	frames.forEach((frame, index) => {
-		const repaired = repairFrame(decodeFrame(buffer, frame), prefixes);
+		const repaired = repairText(decodeFrame(buffer, frame), prefixes);
 		if (repaired.fixed === 0) {
 			chunks.push(buffer.subarray(frame.start, frame.end));
 			return;
@@ -221,18 +227,91 @@ function scanRoot(root, prefixes, apply) {
 	process.stdout.write(`\nscanned ${logs} logs, affected ${affected}\n`);
 }
 
-function main() {
-	const args = process.argv.slice(2);
-	const apply = args.includes("--apply");
-	const prefixIndex = args.indexOf("--prefixes");
-	const prefixes = prefixIndex >= 0 ? String(args[prefixIndex + 1] ?? "riper/").split(",").filter(Boolean) : ["riper/"];
-	const positional = args.filter((arg, index) => !arg.startsWith("--") && index !== prefixIndex + 1);
-	if (args.includes("--scan") || positional.length === 0) {
-		const root = args[args.indexOf("--scan") + 1];
-		scanRoot(root !== undefined && !root.startsWith("--") ? root : join(homedir(), ".dsh", "sessions"), prefixes, apply);
-		return;
+/** Command-line usage text. */
+const USAGE = [
+	"用法：",
+	"  node tools/repair-session-log.mjs <session.v4.jsonl.zstd> [--apply] [--prefixes riper/,other/]",
+	"  node tools/repair-session-log.mjs --scan [<sessions-root>] [--apply] [--prefixes ...]",
+	"",
+	"不带 --apply 时只做 dry-run，不写文件。"
+].join("\n");
+
+/**
+ * Parse command-line arguments. A positional argument is one log file; only
+ * `--scan` turns a single positional argument into the sessions root.
+ *
+ * @param {string[]} argv - Arguments after the script path.
+ * @returns {{apply: boolean, scan: boolean, help: boolean, root: string | null, prefixes: string[], files: string[]}}
+ * @throws {Error} on an unknown flag or a missing `--prefixes` value.
+ */
+export function parseArgs(argv) {
+	const options = { apply: false, scan: false, help: false, root: null, prefixes: ["riper/"], files: [] };
+	const args = Array.isArray(argv) ? argv : [];
+	for (let index = 0; index < args.length; index += 1) {
+		const arg = String(args[index]);
+		if (arg === "--apply") { options.apply = true; continue; }
+		if (arg === "--scan") { options.scan = true; continue; }
+		if (arg === "--help" || arg === "-h") { options.help = true; continue; }
+		if (arg === "--prefixes") {
+			const value = args[index + 1];
+			if (value === undefined) throw new Error("--prefixes 需要一个值");
+			options.prefixes = String(value).split(",").filter(Boolean);
+			index += 1;
+			continue;
+		}
+		if (arg.startsWith("--prefixes=")) {
+			options.prefixes = arg.slice("--prefixes=".length).split(",").filter(Boolean);
+			continue;
+		}
+		if (arg.startsWith("-")) throw new Error(`未知参数：${arg}`);
+		options.files.push(arg);
 	}
-	for (const file of positional) repairFile(file, prefixes, apply);
+	if (options.scan) {
+		if (options.files.length > 1) throw new Error("--scan 最多接受一个扫描根");
+		options.root = options.files[0] ?? null;
+		options.files = [];
+	}
+	return options;
 }
 
-main();
+/**
+ * Run the tool.
+ *
+ * @param {string[]} [argv] - Arguments after the script path.
+ * @returns {number} Process exit code.
+ */
+export function main(argv = process.argv.slice(2)) {
+	let options;
+	try {
+		options = parseArgs(argv);
+	} catch (error) {
+		process.stderr.write(`错误：${error instanceof Error ? error.message : String(error)}\n\n${USAGE}\n`);
+		return 2;
+	}
+	if (options.help) {
+		process.stdout.write(`${USAGE}\n`);
+		return 0;
+	}
+	if (!options.scan && options.files.length === 0) {
+		process.stderr.write(`缺少日志文件。\n\n${USAGE}\n`);
+		return 2;
+	}
+	if (options.scan) {
+		scanRoot(options.root ?? join(homedir(), ".dsh", "sessions"), options.prefixes, options.apply);
+		return 0;
+	}
+	let failed = 0;
+	for (const file of options.files) {
+		try {
+			repairFile(file, options.prefixes, options.apply);
+		} catch (error) {
+			process.stderr.write(`${file}\n  FAILED: ${error instanceof Error ? error.message : String(error)}\n`);
+			failed += 1;
+		}
+	}
+	return failed === 0 ? 0 : 1;
+}
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+	process.exitCode = main();
+}

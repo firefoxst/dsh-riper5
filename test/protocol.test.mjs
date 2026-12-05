@@ -5,6 +5,8 @@ const cwd = "D:\\Workspace\\Demo";
 import {
 	contractAllows,
 	createPlanId,
+	effectiveCwdOf,
+	nearMissModePhrase,
 	parseFileTokens,
 	resolveModePhrase,
 	validatePlan,
@@ -310,4 +312,22 @@ test("a file line in the goal section is still rejected", () => {
 		"check"
 	]);
 	assert.throws(() => validatePlan(text), /步骤/u);
+});
+
+test("a near-miss mode phrase is reported but does not switch", () => {
+	assert.equal(nearMissModePhrase("进入规划模式"), null);
+	assert.deepEqual(nearMissModePhrase("进入规划模式。对插件进行改进"), { phrase: "进入规划模式", target: "PLAN" });
+	assert.deepEqual(nearMissModePhrase("进入研究模式\n另外"), { phrase: "进入研究模式", target: "RESEARCH" });
+	assert.equal(nearMissModePhrase("请进入规划模式"), null);
+	assert.equal(nearMissModePhrase("退出这个目录"), null);
+	assert.equal(nearMissModePhrase("退出"), null);
+});
+
+test("effectiveCwdOf prefers the working-directory service and falls back", () => {
+	const session = { header: { cwd: "D:/orig" } };
+	assert.equal(effectiveCwdOf(session, { get: () => "D:/work/sub" }, "D:/workspace"), "D:/work/sub");
+	assert.equal(effectiveCwdOf(session, { get: () => { throw new Error("closed"); } }, "D:/workspace"), "D:/orig");
+	assert.equal(effectiveCwdOf(session, undefined, "D:/workspace"), "D:/orig");
+	assert.equal(effectiveCwdOf({}, undefined, "D:/workspace"), "D:/workspace");
+	assert.equal(effectiveCwdOf({}, undefined, ""), process.cwd());
 });
