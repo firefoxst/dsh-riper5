@@ -7,14 +7,13 @@ test("defaults are applied", () => {
 	assert.equal(config.manageSandbox, true);
 	assert.equal(config.strictBash, false);
 	assert.equal(config.executeMode, "workspace-write");
-	assert.equal(config.autoApproveText, true);
 	assert.equal(config.textModeSwitch, true);
+	assert.equal(config.reviewMode, "on-request");
+	assert.equal(config.emptyContractSandbox, "read-only");
+	assert.equal(config.strictTransitions, true);
 	assert.equal(config.reviewProvider, "spawn");
 	assert.equal(config.reviewTimeoutMs, 600000);
-	assert.equal(config.reviewPolicy, "risk");
-	assert.equal(config.reviewScopedTimeoutMs, 180000);
-	assert.ok(config.reviewProtectedPaths.includes("lib/index.js"));
-	assert.ok(config.reviewLowRiskPaths.includes("test/"));
+	assert.equal(config.allowContextInheritingReviewer, false);
 	assert.deepEqual(config.denyTools, []);
 	assert.deepEqual(config.mcpReadOnlyTools, []);
 });
@@ -25,15 +24,28 @@ test("unknown keys and non-object configs fail loudly", () => {
 	assert.throws(() => resolveConfig("x"), /必须是对象/u);
 });
 
+test("removed 0.7 configuration keys fail with a migration message", () => {
+	for (const key of ["reviewPolicy", "autoApproveText", "reviewProtectedPaths", "reviewLowRiskPaths", "reviewScopedTimeoutMs"]) {
+		assert.throws(() => resolveConfig({ [key]: true }), /配置迁移/u, key);
+	}
+});
+
 test("boolean fields and the execute mode are validated", () => {
 	assert.throws(() => resolveConfig({ manageSandbox: "yes" }), /布尔值/u);
 	assert.throws(() => resolveConfig({ strictBash: 1 }), /布尔值/u);
-	assert.throws(() => resolveConfig({ autoApproveText: null }), /布尔值/u);
 	assert.throws(() => resolveConfig({ textModeSwitch: 0 }), /布尔值/u);
+	assert.throws(() => resolveConfig({ strictTransitions: "yes" }), /布尔值/u);
 	assert.throws(() => resolveConfig({ revokeRunningWork: "true" }), /布尔值/u);
 	assert.throws(() => resolveConfig({ allowContextInheritingReviewer: 1 }), /布尔值/u);
 	assert.throws(() => resolveConfig({ executeMode: "read-only" }), /executeMode/u);
 	assert.equal(resolveConfig({ executeMode: "restore" }).executeMode, "restore");
+});
+
+test("reviewMode and emptyContractSandbox are constrained", () => {
+	assert.equal(resolveConfig({ reviewMode: "auto-self" }).reviewMode, "auto-self");
+	assert.throws(() => resolveConfig({ reviewMode: "always" }), /reviewMode/u);
+	assert.equal(resolveConfig({ emptyContractSandbox: "workspace-write" }).emptyContractSandbox, "workspace-write");
+	assert.throws(() => resolveConfig({ emptyContractSandbox: "restore" }), /emptyContractSandbox/u);
 });
 
 test("string arrays are validated and empty entries dropped", () => {
@@ -55,15 +67,4 @@ test("review settings are validated", () => {
 	assert.deepEqual(resolveConfig({ reviewAgentOptions: { provider: "spawn", model: "m" } }).reviewAgentOptions, { provider: "spawn", model: "m" });
 	assert.throws(() => resolveConfig({ reviewAgentOptions: { nope: 1 } }), /未知键/u);
 	assert.throws(() => resolveConfig({ reviewAgentOptions: { maxTokens: 0 } }), /maxTokens/u);
-});
-
-test("review policy and path patterns are validated", () => {
-	assert.throws(() => resolveConfig({ reviewPolicy: "sometimes" }), /reviewPolicy/u);
-	assert.equal(resolveConfig({ reviewPolicy: "always" }).reviewPolicy, "always");
-	assert.throws(() => resolveConfig({ reviewProtectedPaths: "auth/" }), /字符串数组/u);
-	assert.throws(() => resolveConfig({ reviewLowRiskPaths: [1] }), /字符串数组/u);
-	assert.deepEqual(resolveConfig({ reviewProtectedPaths: ["", "auth/"] }).reviewProtectedPaths, ["auth/"]);
-	assert.throws(() => resolveConfig({ reviewScopedTimeoutMs: 0 }), /reviewScopedTimeoutMs/u);
-	assert.throws(() => resolveConfig({ reviewScopedTimeoutMs: 1.5 }), /reviewScopedTimeoutMs/u);
-	assert.equal(resolveConfig({ reviewScopedTimeoutMs: 1 }).reviewScopedTimeoutMs, 1);
 });

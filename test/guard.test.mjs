@@ -76,6 +76,13 @@ test("EXECUTE admits only contract files under an approved plan", () => {
 	assert.equal(denied({ ...base, name: "terminal_send", args: {} }), false);
 });
 
+test("an empty contract denies file writes with a clear reason", () => {
+	const empty = { files: [], hash: "h", base: cwd };
+	const verdict = guardDecision({ cwd, config, mode: "EXECUTE", planApproved: true, planId: "p1", contract: empty, name: "write", args: { file_path: "a.ts" } });
+	assert.equal(typeof verdict, "string");
+	assert.match(verdict, /契约未声明文件/u);
+});
+
 test("OFF leaves tools alone except the explicit deny lists", () => {
 	assert.equal(denied({ mode: "OFF", name: "write", args: { file_path: "a.ts" } }), false);
 	assert.equal(denied({ mode: "OFF", name: "bash", args: { sandbox_permissions: "danger-full-access" } }), false);

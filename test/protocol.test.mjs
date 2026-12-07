@@ -3,19 +3,26 @@ import test from "node:test";
 const cwd = "D:\\Workspace\\Demo";
 
 import {
+	allowedNext,
+	canTransition,
 	childInheritedMode,
 	contractAllows,
 	createPlanId,
+	detectModeIntent,
 	effectiveCwdOf,
+	isApprovalCommand,
+	isApprovalOverride,
+	isBlockedDecision,
 	isDescendantSession,
+	isIndependentReviewRequest,
 	isMutatingInvocation,
+	isOffCommand,
 	isSeededFork,
+	isSelfReviewRequest,
 	isSubagentSession,
-	nearMissModePhrase,
 	ownedJobRows,
 	parentSessionIdOf,
 	parseFileTokens,
-	resolveModePhrase,
 	validatePlan,
 	withinRoot
 } from "../lib/protocol.js";
@@ -42,6 +49,20 @@ test("a plan with the required sections yields its contract and steps", () => {
 	const result = validatePlan(text);
 	assert.deepEqual(result.files, ["lib/protocol.js"]);
 	assert.match(result.hash, /^[0-9a-f]{64}$/);
+});
+
+test("a plan without file lines is accepted with an empty contract", () => {
+	const text = plan([
+		"# Write the brief",
+		"## 目标",
+		"Draft a one-page brief.",
+		"## 步骤",
+		"1. outline",
+		"2. review",
+		"## 验证方式",
+		"通读并核对引用"
+	]);
+	assert.deepEqual(validatePlan(text).files, []);
 });
 
 test("fenced examples do not become contract files or steps", () => {
@@ -111,10 +132,13 @@ test("createPlanId keeps the plan id shape and its minting time", () => {
 });
 
 test("contract matching folds case on Windows", () => {
-	const cwd = "D:\\Workspace\\Demo";
 	const allowed = contractAllows({ files: ["src/app.ts"], base: cwd }, "SRC/App.ts", cwd);
 	assert.equal(allowed, process.platform === "win32");
 	assert.equal(contractAllows({ files: ["src/app.ts"], base: cwd }, "src/other.ts", cwd), false);
+});
+
+test("an empty contract never allows a write", () => {
+	assert.equal(contractAllows({ files: [], base: cwd }, "a.ts", cwd), false);
 });
 
 test("contract declared paths use the approval base, not the current cwd", () => {
@@ -285,46 +309,6 @@ test("a file line before the first heading is still rejected", () => {
 	assert.throws(() => validatePlan(text), /更改规划/u);
 });
 
-test("the plan sentence advances to PLAN", () => {
-	assert.equal(resolveModePhrase("进入规划模式"), "PLAN");
-});
-
-test("the execute and review sentences advance to their modes", () => {
-	assert.equal(resolveModePhrase("进入执行模式"), "EXECUTE");
-	assert.equal(resolveModePhrase("进入审查模式"), "REVIEW");
-});
-
-test("trailing punctuation and surrounding whitespace still match", () => {
-	assert.equal(resolveModePhrase("  进入规划模式。 "), "PLAN");
-	assert.equal(resolveModePhrase("进入执行模式！"), "EXECUTE");
-	assert.equal(resolveModePhrase("进入审查模式."), "REVIEW");
-});
-
-test("a negation or extra words keep the sentence a normal request", () => {
-	assert.equal(resolveModePhrase("不要进入执行模式"), null);
-	assert.equal(resolveModePhrase("我想进入规划模式看看"), null);
-	assert.equal(resolveModePhrase("进入规划模式后呢？"), null);
-});
-
-test("an empty or unknown sentence resolves to no mode", () => {
-	assert.equal(resolveModePhrase(""), null);
-	assert.equal(resolveModePhrase("   "), null);
-	assert.equal(resolveModePhrase(null), null);
-	assert.equal(resolveModePhrase("继续"), null);
-});
-
-test("the research, innovate and off sentences also advance", () => {
-	assert.equal(resolveModePhrase("进入研究模式"), "RESEARCH");
-	assert.equal(resolveModePhrase("进入创新模式"), "INNOVATE");
-	assert.equal(resolveModePhrase("退出"), "OFF");
-	assert.equal(resolveModePhrase("退出。"), "OFF");
-});
-
-test("a negated or extended off sentence stays a normal request", () => {
-	assert.equal(resolveModePhrase("不要退出"), null);
-	assert.equal(resolveModePhrase("退出这个目录"), null);
-});
-
 test("file lines under steps form the contract without a change block", () => {
 	const text = plan([
 		"# Plan",
@@ -372,13 +356,94 @@ test("a file line in the goal section is still rejected", () => {
 	assert.throws(() => validatePlan(text), /步骤/u);
 });
 
-test("a near-miss mode phrase is reported but does not switch", () => {
-	assert.equal(nearMissModePhrase("进入规划模式"), null);
-	assert.deepEqual(nearMissModePhrase("进入规划模式。对插件进行改进"), { phrase: "进入规划模式", target: "PLAN" });
-	assert.deepEqual(nearMissModePhrase("进入研究模式\n另外"), { phrase: "进入研究模式", target: "RESEARCH" });
-	assert.equal(nearMissModePhrase("请进入规划模式"), null);
-	assert.equal(nearMissModePhrase("退出这个目录"), null);
-	assert.equal(nearMissModePhrase("退出"), null);
+test("mode intents accept natural trigger forms", () => {
+	assert.deepEqual(detectModeIntent("mode plan"), { target: "PLAN" });
+	assert.deepEqual(detectModeIntent("/mode research"), { target: "RESEARCH" });
+	assert.deepEqual(detectModeIntent("进入规划模式"), { target: "PLAN" });
+	assert.deepEqual(detectModeIntent("进入规划模式，规划之前先看 X"), { target: "PLAN" });
+	assert.deepEqual(detectModeIntent("先做 X，然后进入执行模式"), { target: "EXECUTE" });
+	assert.deepEqual(detectModeIntent("切到研究模式"), { target: "RESEARCH" });
+	assert.deepEqual(detectModeIntent("切到创新模式"), { target: "INNOVATE" });
+	assert.deepEqual(detectModeIntent("进入审查模式"), { target: "REVIEW" });
+	assert.deepEqual(detectModeIntent("进入关闭模式"), { target: "OFF" });
+	assert.deepEqual(detectModeIntent("进入规划模式后呢？"), { target: "PLAN" });
+});
+
+test("mode intents ignore negations, code, quotes and plain mentions", () => {
+	assert.equal(detectModeIntent("不要进入执行模式"), null);
+	assert.equal(detectModeIntent("还没准备好进入执行模式"), null);
+	assert.equal(detectModeIntent(fence + "\n进入执行模式\n" + fence), null);
+	assert.equal(detectModeIntent("`进入执行模式`"), null);
+	assert.equal(detectModeIntent("> 进入执行模式"), null);
+	assert.equal(detectModeIntent("退出这个目录"), null);
+	assert.equal(detectModeIntent("开始执行计划"), null);
+	assert.equal(detectModeIntent("继续"), null);
+});
+
+test("conditional wording blocks an immediate switch", () => {
+	assert.deepEqual(detectModeIntent("等测试通过后再进入执行模式"), { target: "EXECUTE", reason: "conditional" });
+	assert.deepEqual(detectModeIntent("如果没问题就进入执行模式"), { target: "EXECUTE", reason: "conditional" });
+	assert.deepEqual(detectModeIntent("测试通过后进入执行模式"), { target: "EXECUTE", reason: "conditional" });
+	assert.deepEqual(detectModeIntent("明天再进入执行模式"), { target: "EXECUTE", reason: "conditional" });
+});
+
+test("two distinct targets block the switch", () => {
+	assert.deepEqual(detectModeIntent("先进入规划模式，再进入执行模式"), { target: null, reason: "multiple" });
+});
+
+test("approval commands are strict and conditional-safe", () => {
+	assert.equal(isApprovalCommand("进入执行模式"), true);
+	assert.equal(isApprovalCommand("进入执行模式，按计划改 A"), true);
+	assert.equal(isApprovalCommand("先做 X，然后进入执行模式"), true);
+	assert.equal(isApprovalCommand("批准执行"), true);
+	assert.equal(isApprovalCommand("同意"), false);
+	assert.equal(isApprovalCommand("可以"), false);
+	assert.equal(isApprovalCommand("批准"), false);
+	assert.equal(isApprovalCommand("我觉得进入执行模式比较好"), false);
+	assert.equal(isApprovalCommand("进入执行模式吗？"), false);
+	assert.equal(isApprovalCommand("等测试通过后再进入执行模式"), false);
+	assert.equal(isApprovalCommand("如果没问题就进入执行模式"), false);
+	assert.equal(isApprovalCommand("测试通过后进入执行模式"), false);
+	assert.equal(isApprovalCommand("然后进入执行模式"), true);
+	assert.equal(isApprovalCommand("最后进入执行模式"), true);
+	assert.equal(isApprovalCommand("随后进入执行模式"), true);
+	assert.equal(isApprovalCommand("不同意，进入执行模式"), false);
+});
+
+test("review, override and blocked-decision commands are exact", () => {
+	assert.equal(isApprovalOverride("忽略阻断并执行"), true);
+	assert.equal(isApprovalOverride("忽略阻断并执行吧"), false);
+	assert.equal(isOffCommand("退出"), true);
+	assert.equal(isOffCommand("关闭"), true);
+	assert.equal(isOffCommand("退出这个目录"), false);
+	assert.equal(isSelfReviewRequest("审查"), true);
+	assert.equal(isSelfReviewRequest("自审"), true);
+	assert.equal(isSelfReviewRequest("审查一下"), false);
+	assert.equal(isIndependentReviewRequest("独立审查"), true);
+	assert.equal(isIndependentReviewRequest("用独立审查员"), true);
+	assert.equal(isIndependentReviewRequest("独立审查一下"), false);
+	assert.equal(isBlockedDecision("修改"), "revise");
+	assert.equal(isBlockedDecision("取消计划"), "cancel");
+	assert.equal(isBlockedDecision("回到规划"), "replan");
+	assert.equal(isBlockedDecision("忽略并留在审查"), "ignore");
+	assert.equal(isBlockedDecision("修改代码"), null);
+});
+
+test("the transition matrix keeps rework back-edges", () => {
+	assert.equal(canTransition("RESEARCH", "PLAN"), true);
+	assert.equal(canTransition("RESEARCH", "EXECUTE"), false);
+	assert.equal(canTransition("PLAN", "EXECUTE"), true);
+	assert.equal(canTransition("EXECUTE", "PLAN"), true);
+	assert.equal(canTransition("EXECUTE", "REVIEW"), true);
+	assert.equal(canTransition("REVIEW", "PLAN"), true);
+	assert.equal(canTransition("REVIEW", "EXECUTE"), true);
+	assert.equal(canTransition("REVIEW", "RESEARCH"), false);
+	assert.equal(canTransition("OFF", "RESEARCH"), true);
+	assert.equal(canTransition("OFF", "PLAN"), false);
+	assert.equal(canTransition(null, "RESEARCH"), true);
+	assert.equal(canTransition("RESEARCH", "OFF"), true);
+	assert.deepEqual(allowedNext("PLAN"), ["RESEARCH", "INNOVATE", "EXECUTE"]);
+	assert.deepEqual(allowedNext("REVIEW"), ["PLAN", "EXECUTE"]);
 });
 
 test("effectiveCwdOf prefers the working-directory service and falls back", () => {
