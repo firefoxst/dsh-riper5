@@ -9,7 +9,20 @@
 - 同一台机器两者都用时，各执行一次；插件状态按会话隔离，互不影响。
 - 用浏览器打开 Desktop 应用自带的本地地址（Electron 托管）时仍是 `desktop` profile；只有 `dsh --profile web` / `dsh web` 启动、并打印带 token 的 `dsh web:` 地址的进程才是 `web` profile。
 
-## 安装
+## Desktop 客户端（Electron）安装
+
+Desktop 的 profile 由 Electron 独占，**不要用 CLI**（CLI 会报 `profile "desktop" is managed exclusively by the Electron application`）。在客户端界面里安装：
+
+1. 打开左侧边栏的 **插件** 面板。
+2. 点 **添加插件** → **安装第三方插件**。
+3. 在 **包名或地址** 填入 `https://github.com/firefoxst/dsh-riper5#<40位commit>`；也可以填 `github:firefoxst/dsh-riper5#<commit>`。该输入支持 npm 包名、Git 仓库、本地目录；开发调试可填本仓库绝对路径（如 `D:\Workspace\riper5-plugin`）。
+4. 点 **安装**，等待检查/安装完成；若出现构建脚本确认，确认后继续。
+5. 在 **已安装** 列表找到 “RIPER-5 会话协议”，打开启用开关；按界面提示 **重启 DSH**。
+6. 新建会话发送 `/mode`，能看到 `RIPER-5 模式：RESEARCH` 即成功。
+
+浏览器 GUI（`dsh web`）也使用同一个 **插件** 面板，只是 profile 为 `web`；区别见上一节。
+
+## web profile（CLI）安装
 
 安装源只有一个：公开 GitHub 仓库 `firefoxst/dsh-riper5`（安装免凭据）。包本身既是 bundle（`package.json` 的 `dsh.bundle.patch`）又是插件，依赖和补丁行都写同一个包名，因此不出现机器相关路径。
 
@@ -31,7 +44,9 @@ dsh plugin --profile web add "github:firefoxst/dsh-riper5#<SHA>"
 
 ## 启用与校验
 
-装完还要**启用一次**：`dsh plugin add` 只把包写进 profile 的 `dependencies`，不会写 `dsh.profile.bundles`。打开对应 surface 的 **Plugins** 页，找到 “RIPER-5 会话协议”，启用后重启进程。
+Desktop 的 **添加插件** 入口会自动选中 bundle；若 **已安装** 列表里仍显示未启用，打开 “RIPER-5 会话协议” 的开关，并按提示重启。
+
+CLI 的 `dsh plugin add` 只把包写进 profile 的 `dependencies`，不会写 `dsh.profile.bundles`；装完打开对应 surface 的 **插件** 页，找到 “RIPER-5 会话协议”，启用后重启进程。
 
 `web` profile 可以用 CLI 校验：
 

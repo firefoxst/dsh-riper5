@@ -25,20 +25,26 @@
 
 ## 快速开始
 
-### 安装
+### Desktop 客户端（Electron）
+
+1. 打开左侧边栏的 **插件** 面板。
+2. 点 **添加插件** → **安装第三方插件**。
+3. 在 **包名或地址** 填入 `https://github.com/firefoxst/dsh-riper5#<40位commit>`；也接受 `github:firefoxst/dsh-riper5#<commit>`。
+4. 点 **安装**；若出现构建脚本确认，确认后继续。
+5. 在已安装列表找到 “RIPER-5 会话协议”，打开启用开关；按提示重启 DSH。
+
+Desktop profile 由 Electron 独占，不能用 CLI 管理；开发调试时第 3 步也可填本仓库的绝对路径（如 `D:\Workspace\riper5-plugin`）。
+
+### web profile（CLI）
 
 ```bash
-# <SHA> 换成 40 位 commit；web profile 可用 CLI
+# <SHA> 换成 40 位 commit
 dsh plugin --profile web add "github:firefoxst/dsh-riper5#<SHA>"
 ```
 
-Desktop profile 由 Electron 独占，用 **Plugins** 页安装。
+装完后在 **插件** 页启用 “RIPER-5 会话协议”，按提示重启进程。
 
-### 启用与校验
-
-- Plugins 页选中 “RIPER-5 会话协议”，按提示重启进程。
-- 校验：`dsh --profile web --dump-config | Select-String riper5`（Linux 用 `grep -n riper5`）。
-- 完整的 profile 选择、CLI 路径、升级、卸载、排障和旧日志修复：[docs/INSTALL.md](docs/INSTALL.md)。
+校验：`dsh --profile web --dump-config | Select-String riper5`（Linux 用 `grep -n riper5`）。完整的 profile 选择、CLI 路径、升级、卸载、排障和旧日志修复：[docs/INSTALL.md](docs/INSTALL.md)。
 
 ## 模式
 
