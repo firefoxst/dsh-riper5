@@ -27,7 +27,7 @@
 | `REVIEW` | read-only | 调用 `submit_review` 做自审或独立审查 |
 | `OFF` | 还原 engage 前的模式 | 插件不干预（保留 denyTools/denyPrefixes） |
 
-`/mode off` 会还原 engage 时的沙箱模式、终止本会话及其子代理所属的后台任务（不碰无主任务），并关闭对应终端。
+`/mode off` 会还原 engage 时的沙箱模式、终止本会话及其子代理所属的后台任务（不碰无主任务），并关闭对应终端。若此时有独立审查在途，会先 dispose 审查员 activation、递增 generation 丢弃其结果，且不会把审查员会话置 OFF 或还原为可写沙箱（审查员保持只读直到释放）。
 
 ## 安装
 
@@ -98,7 +98,7 @@ dsh --profile web --dump-config | grep -n riper5
 
 ### 文本命令
 
-只认**交互式用户消息**；代码围栏、行内代码、`>` 引用行会被跳过。
+只认**交互式用户消息**；代码围栏、行内代码、`>` 引用行和成对引号（`“…”`、`『…』`、`「…」`、`"…"`，允许反向引号）里的内容会被跳过。
 
 | 意图 | 示例 | 规则 |
 | --- | --- | --- |
@@ -106,7 +106,8 @@ dsh --profile web --dump-config | grep -n riper5
 | 批准并执行 | `进入执行模式`、`批准执行`、`按规划执行`、`/mode execute` | 必须是整句或首/末子句；需要 PLAN + 干净草稿，或 REVIEW 无阻断（复用上次契约） |
 | 强制批准 | `忽略阻断并执行` | 仅当草稿有阻断项 |
 | 自审 | `审查`、`自审`、`审查计划`、`审查实施` | PLAN 有草稿，或 REVIEW 已绑定计划 |
-| 独立审查 | `独立审查`、`独立评审`、`用独立审查员` | 同上 |
+| 独立审查 | `独立审查`、`独立评审`、`用独立审查员` | 按子句精确匹配；可和模式切换同句 |
+| 取消审查 | `取消审查`、`取消独立审查` | 清除待处理/在途独立审查；不改变模式、不自动清 blocker |
 | 修改 | `修改`、`按意见修改` | 仅当 PLAN 有阻断等待 |
 | 取消计划 | `取消计划` | 仅当 PLAN 有草稿 |
 | 回到规划 | `回到规划` | 仅当 REVIEW |
@@ -116,10 +117,13 @@ dsh --profile web --dump-config | grep -n riper5
 规则：
 
 - 否定词（`不/别/没/不要/不用/并不/无需/暂不` 等）在触发词前 10 个字符内 → 不切换。
-- 条件/时序词（`等/待/如果/假如/若/除非/之后/以后/完成后/暂时/先不/明天/稍后/晚点/回头`）→ **不切换**，只提示单独发送命令。`然后/接着` 算顺序，不算条件。
+- 条件/时序词（`等/待/如果/假如/若/除非/之后/以后/完成后/暂时/先不/明天/稍后/晚点/回头`）→ **不切换**，只提示单独发送命令。`然后/接着` 算顺序，不算条件；`修订后进入执行模式` 仍按条件/时序处理，修订完成后需单独发送 `进入执行模式`。
 - 同一句出现两个不同模式目标 → 不切换，提示用 `/mode`。
 - 批准不认 `同意/可以/批准`，避免把澄清回答误当批准。
 - 文本触发不排队：turn 正在执行时收到这类消息会立即切换，本轮下一次工具调用即按新模式与沙箱执行。
+- 模式切换与审查/取消命令可同句：`进入审查模式。独立审查` 先切 REVIEW，再按子句记录 independent pending；`进入规划模式。审查` 同理。切换失败时保留当前模式，合法审查请求仍在当前模式处理。
+- 自审/独立审查/取消审查按**子句**匹配：子句经 `请/先/然后/接着/再` 等前缀归一化后必须精确等于命令短语；`审查一下`、`独立审查一下` 不触发。
+- 引用文本只作为报告，不触发模式或审查命令；需要执行请去掉引号单独发送。
 
 ### PLAN：`propose_plan`
 
@@ -136,16 +140,18 @@ dsh --profile web --dump-config | grep -n riper5
 **审查**由用户命令触发，默认种类是自审：
 
 - `审查` → 模型调用 `review_plan`（PLAN）或 `submit_review`（REVIEW），提交 `basis`（可选）与 `findings`。每条 finding 必须有 `evidence`（命令输出或 `文件:行`），severity 为 `info|warning|blocker`。自审要求第三方视角、外部基准（测试/规格/diff/文件）、批判性检查。
-- `独立审查` → 插件启动全新只读审查子代理，父代理不能自填结论。
+- `独立审查` → 插件启动全新只读审查子代理，父代理不能自填结论；独立请求由文本命令记录，模型不能自行声明。
 - 审查完成会记录 `self`/`independent` 档位；**留在 PLAN**，是否修订、是否再审由用户决定。
 - 部署可用 `reviewMode: "auto-self"` 要求每次提交先完成自审才能批准；默认 `on-request`，不自动审查。
+- 审查进行中可用 `取消审查` 清除待处理请求或在途独立审查；取消会 dispose activation、丢弃在途结果，但保留已记录的 blocker 等待用户决定。
 
-**阻断**：任一 `blocker` 会结束当前 turn 并冻结 `propose_plan`/`review_plan`，直到用户下一条消息。用户可回复：
+**阻断**：任一 `blocker` 会结束当前 turn 并冻结 `propose_plan`/`review_plan`/`submit_review` 的自审路径，直到用户下一条消息。用户可回复：
 
-- `修改`（或直接给修订指令）→ 模型修订后重新 `propose_plan`；
+- `修改`（或直接给修订指令）→ 模型修订后重新 `propose_plan`；计划阻断下与当前草稿同 hash 的原样重提会被拒绝；
 - `忽略阻断并执行` → 记录覆盖审计，批准并进入 EXECUTE；
 - `独立审查` → 再用独立审查复核；
-- `取消计划` → 丢弃草稿，留在 PLAN。
+- `取消计划` → 丢弃草稿，留在 PLAN；
+- 阻断存在时不能再跑一次自审把 blocker 清零；只能修改计划、独立审查或显式忽略/取消计划。`blockedHash` 会跨 `PLAN→RESEARCH→PLAN` 保留，仅在修改后的新计划（不同 hash）、override 批准、取消计划或 OFF 时清空；`取消审查` 保留 blocker 与 `blockedHash`，只清 pending。
 
 **批准**：用户发送 `进入执行模式`（或 `/mode execute`、`批准执行`、`按规划执行`），插件批准草稿并立即进入 EXECUTE。批准后长期有效，直到离开 EXECUTE、`/mode off` 或重新提交计划。REVIEW 无阻断时，同一命令会按上次审查的契约回到 EXECUTE 就地返工（不再新起计划）；有阻断时只能回到规划或忽略并留在审查。
 
@@ -159,11 +165,13 @@ dsh --profile web --dump-config | grep -n riper5
 
 ### REVIEW：`submit_review`
 
-- 默认自审：`submit_review({ basis?, findings, focus? })`，每条 finding 必须有 `evidence`；
-- 用户说 `独立审查` 后，模型调用 `submit_review` 时不传 findings，由插件启动全新审查员；
-- 任一 blocker：记录审查结果与审计条目，**本轮结束**，会话留在 REVIEW；用户可 `回到规划`（REVIEW→PLAN）、`忽略并留在审查` 或 `独立审查`；
-- 无 blocker：结论为 `实施与规划完全匹配`，保持 REVIEW 只读；
+- 默认自审：`submit_review({ basis?, findings, focus? })`，每条 finding 必须有 `evidence`；`/mode review` 后未发「审查」也可直接自审（这是进入 REVIEW 的默认流程）。
+- 用户说 `独立审查` 后，模型调用 `submit_review` 时不传 findings，由插件启动全新审查员；未记录独立请求又没传 findings 时，错误会同时提示“自审请提交 findings；独立审查请让用户单独发送「独立审查」”。
+- 任一 blocker：记录审查结果与审计条目，**本轮结束**，会话留在 REVIEW；用户可 `回到规划`（REVIEW→PLAN）、`忽略并留在审查` 或 `独立审查`；阻断存在时自审路径被拒，不能靠再跑一次自审清零。
+- 无 blocker：结论为 `实施与规划完全匹配`，保持 REVIEW 只读。
 - 没有计划正文时 `submit_review` 失败关闭，需重新走 PLAN→EXECUTE。
+- 审查完成会替换 `requestReview` 写入的 notice，`/mode` 不再显示“已记录…请求”的旧提示。
+- 独立审查失败（缺 subagents、provider 不满足、超时）会保留 pending，可用 `取消审查` 解锁后批准，或重试。
 
 ## 模式矩阵
 
@@ -215,11 +223,11 @@ OFF      → RESEARCH
 ## 生命周期与状态
 
 - **初始化**：会话第一次 `agent/pre-step` 时写入初始状态（默认 RESEARCH），并记录 engage 前的沙箱模式（`sandboxBefore`）。
-- **持久化**：每次状态变更同步更新内存，并按会话串行排入 `storageDomain` 的写入链；`findings`、`pendingReviewRequest`、`blockedAt`、`reviewScope` 都在记录里。写入失败会在 `/mode` 状态里显示；没有 `storageDomain` 服务时降级为仅内存，重启后回到 RESEARCH（只读，不会放开闸门）。
-- **变更时机**：`/mode` 在 turn 进行中拒绝；文本命令立即生效；审查进行中拒绝批准/切换。
-- **子代理**：子会话只继承父会话的只读模式（父为 EXECUTE 时落到 RESEARCH），**不继承 `planId`/`planApproved`/`contract`**，因此 spawn 或 fork 出来的会话都不能直接写父会话的契约文件；父代理一旦降级为只读模式，存活子代理被钉为只读并清空它们的 planId。
+- **持久化**：每次状态变更同步更新内存，并按会话串行排入 `storageDomain` 的写入链；`findings`、`pendingReviewRequest`、`blockedAt`、`blockedHash`、`reviewScope` 都在记录里。写入失败会在 `/mode` 状态里显示；没有 `storageDomain` 服务时降级为仅内存，重启后回到 RESEARCH（只读，不会放开闸门）。
+- **变更时机**：`/mode` 在 turn 进行中拒绝；文本命令立即生效；审查进行中拒绝批准/切换（`/mode off` 例外，会取消审查并丢弃在途结果）。
+- **子代理**：子会话只继承父会话的只读模式（父为 EXECUTE 或 OFF 时落到 RESEARCH），**不继承 `planId`/`planApproved`/`contract`**，因此 spawn 或 fork 出来的会话都不能直接写父会话的契约文件；父代理一旦降级为只读模式，存活子代理被钉为只读并清空它们的 planId。
 - **fork**：fork 产物是新的会话 id，seeded fork 按新根处理并回到 RESEARCH；即使万一存在带批准的记录，EXECUTE 也会降为 PLAN 并清空 planId/契约。
-- **阻断冻结**：审查出 blocker 时 `blockedAt` 写入 state 并结束本轮；下一条用户消息解除冻结。重启后仍保持冻结，直到用户说话。
+- **阻断冻结**：审查出 blocker 时 `blockedAt` 写入 state 并结束本轮；下一条用户消息解除冻结，但 `blockers`/`blockedHash` 仍在，自审路径被拒，直到修改后的新计划、独立审查或显式忽略/取消。重启后仍保持冻结，直到用户说话。
 
 ## 升级迁移（0.7 → 0.8）
 
@@ -233,25 +241,27 @@ OFF      → RESEARCH
 
 - **自审不是独立审查**：默认 `on-request` 下，用户可以不经审查直接批准；`reviewMode:"auto-self"` 只是强制自审，仍由作者自证。真正的独立检查需要用户说「独立审查」。
 - **独立审查依赖 `subagents`**：部署必须提供该服务和可用的本地 `reviewProvider`（默认 `spawn`，要求 `prepareContinuable`）；`independent` 审查失败（缺失、非本地、不支持 `outputSchema`、超时）失败关闭。
+- **独立审查要求可管理的只读沙箱**：`manageSandbox:false` 且部署默认沙箱不是 `read-only` 时，独立审查在启动前失败关闭，避免审查员继承可写沙箱；`strictBash:true` 时审查员也无法运行只读验证命令，只能静态阅读。
 - **审查员看不到对话**：它只拿到计划正文、契约文件、cwd 和 data-fenced 的 `focus`，必须自己读工作区；每次独立审查消耗一个子代理。
 - **阻断覆盖**：用户可 `忽略阻断并执行`，审计记录 `override:true`；不隐藏风险。
 - **空契约**：EXECUTE 只读（依赖 `manageSandbox:true`，默认），任何写入（含 shell）都会失败；`manageSandbox:false` 时写入工具仍被拒，但 shell 不受沙箱限制。需要写文件必须列 `- 文件：`，或显式设 `emptyContractSandbox:"workspace-write"`（接受 shell 可写）。
 - **只读模式会禁掉构建/测试写盘**：`manageSandbox: true` 时非 EXECUTE 的沙箱是 read-only，`npm test` 写快照/coverage 之类会失败；独立审查员同样只读，写盘类验证会记为 info 并标注“未验证”。
 - **`shell` 不受契约约束**：契约只校验 `write`/`edit`/`apply_patch`/`str_replace_editor`；`bash`/`pwsh` 的写副作用只受沙箱约束。要完全封死请开 `strictBash: true`，或 deny 掉非 EXECUTE 的 shell。
 - **`run_code` 不受契约约束**：EXECUTE 下 PTC 的 `run_code` 可在沙箱内写契约外路径；非 EXECUTE 下只有解析到的真实沙箱为 `read-only` 且未带 `sandbox_permissions` 才放行。
-- **office/团队工具不进入契约**：`office_*`、`team_task_*`、`plugin_manager`、`create_worktree`、`schedule_*` 在 EXECUTE 下仍可调用；部署应通过 `denyTools`/`denyPrefixes` 收紧。
-- **子代理不继承批准**：spawn/fork 的子会话只继承只读模式，父为 EXECUTE 时落到 RESEARCH。
-- **文本触发**：条件/时序句不切换；同一句多个目标不切换；不排队；只对根会话生效。
+- **office/团队工具不进入契约**：`office_*` 在 EXECUTE 下仍可调用；非 EXECUTE 下 `office_convert`/`office_recalculate` 已被拒绝（`office_render` 只读可用）。`team_task_*` 的 create/update、`plugin_manager` 写操作、`create_worktree`、`schedule_*` 的 create/edit 在 EXECUTE 下仍可调用；部署应通过 `denyTools`/`denyPrefixes` 进一步收紧。
+- **子代理不继承批准**：spawn/fork 的子会话只继承只读模式，父为 EXECUTE 或 OFF 时落到 RESEARCH。
+- **文本触发**：条件/时序句不切换（`修订后进入执行模式` 需修订后单独发送批准）；同一句多个模式目标不切换；成对引号里的命令不执行；审查/自审/取消审查按子句精确匹配；不排队；只对根会话生效。
 - **批准没有 TTL**：草稿会一直等待；`/mode` 显示待批准。建议用完 `/mode off` 或 `取消计划`。
 - **状态持久化是尽力而为**：写入按会话串行，失败会显示在 `/mode` 状态里，但没有 WAL；进程被强杀时最后一次写入可能丢失。没有 `storageDomain` 时只保存在内存。
 - **与 dsh-plan-mode 共存**：两者都会注入规划提示；建议二选一，或在 preset 中禁用 plan-mode。
 - **权限预设读数显示 `custom`**：本插件只写 `sandbox/mode`，不改 `permission/preset`；`/mode off` 会还原沙箱但不恢复预设名。
-- **审查 findings 会截断**：返回前按 20 条 × 500 字符截断（blocker 优先）；完整内容保留在 storage 的 `findings` 与 `audit` 里。
+- **审查 findings 会截断**：返回前按 20 条 × 500 字符截断（blocker 优先）；storage 的 `findings` 与 plan-review/review 的 audit 条目保留同一份截断记录，**不保留完整原文**。批准时只清 `blockers`，findings 保留并在 EXECUTE 提示中展示最多 5 条。
+- **阻断后的“修改”不校验内容**：同 hash 原样重提会被拒绝；但字符级修改后的新计划在默认 `on-request` 下仍可由用户批准，不要求重新审查；插件无法判断修改是否真正解决 blocker。
 - 本插件零外部依赖，`apply_patch` 的路径解析覆盖常见 Codex 补丁头；自定义补丁格式需自行确认。
 
 ## 验收状态
 
-0.8.0 只完成了仓库单测（`node --test --test-isolation=none`，102 passed / 0 failed），**未重装插件、未重启进程、未做实机验收**。以下场景需要在本机按顺序实测后才能标记通过：
+当前仓库单测为 `node --test --test-isolation=none`，**115 passed / 0 failed**；**未重装插件、未重启进程、未做实机验收**。以下场景需要在本机按顺序实测后才能标记通过：
 
 | # | 场景 | 期望 |
 | --- | --- | --- |
@@ -259,12 +269,16 @@ OFF      → RESEARCH
 | 2 | `mode plan` / `进入规划模式，先看 X` / `先做 X，然后进入执行模式` | 按文本切换 |
 | 3 | `等测试通过后再进入执行模式` / `不要进入执行模式` | 不切换，给提示 |
 | 4 | PLAN 提交无文件计划 | 草稿成立；进入 EXECUTE 后写入与 shell 写盘失败 |
-| 5 | 自审 blocker | 本轮结束；`修改`/`忽略阻断并执行`/`独立审查`/`取消计划` 均可选 |
+| 5 | 自审 blocker | 本轮结束；`修改`/`忽略阻断并执行`/`独立审查`/`取消计划` 均可选；再次自审被拒 |
 | 6 | PLAN `独立审查` | 独立审查员运行，停留 PLAN |
 | 7 | 批准 | 仅 `进入执行模式`/`/mode execute` 生效 |
-| 8 | REVIEW 自审 blocker | `回到规划` 生效，REVIEW→PLAN |
+| 8 | REVIEW 自审 blocker | `回到规划` 生效，REVIEW→PLAN；不能靠再次自审清零 |
 | 9 | `/mode off` | 沙箱还原、job 回收、终端关闭 |
-| 10 | 重启/fork/子代理 | 模式恢复；fork 回 RESEARCH；子代理只读、不继承批准 |
+| 10 | 重启/fork/子代理 | 模式恢复；fork 回 RESEARCH；子代理只读、不继承批准；OFF 父会话的子代理落到 RESEARCH |
+| 11 | `进入审查模式。独立审查` | 切到 REVIEW 并显示“待处理审查：独立审查”；独立审查正常启动 |
+| 12 | 报告句里的引用命令 | 引号内的模式/审查命令不触发；去掉引号单独发送才执行 |
+| 13 | 独立审查失败后 `取消审查` | pending 清除，随后可单独批准；在途审查员被 dispose 且保持只读 |
+| 14 | 审查中 `/mode off` | 审查员不被置 OFF/还原可写；可立即重新进入；在途结果丢弃 |
 
 ## 卸载
 
@@ -277,6 +291,14 @@ dsh --profile <profile> --dump-config | grep -n riper5
 ```
 
 用 Plugins 页卸载时选择 Remove。需要彻底清理时，可再删除会话状态目录 `~/.dsh/storages/riper5/`（可选；删除后这些会话回到 RESEARCH）。
+
+## 本次修复（未发布）
+
+- **文本意图**：模式切换前先剥离成对引用；`进入审查模式。独立审查` 先切模式、再按子句记录独立请求；自审/独立审查/取消审查改为子句精确匹配；新增 `取消审查`。条件/时序句（含 `修订后进入执行模式`）仍不自动批准。
+- **审查生命周期**：独立审查登记 activation 与 generation；`/mode off`/`取消审查` 会 dispose 审查员、递增 generation、丢弃在途结果；审查员子会话不再被置 OFF 或还原可写沙箱；取消后可重新进入。
+- **阻断完整性**：blockers 存在时拒绝自审清零；`blockedHash` 跨模式保留，计划阻断下拒绝同 hash 原样重提；实现阻断允许重新规划；override 记录 hash/files。
+- **通知与审计**：审查完成替换旧的请求 notice；plan-review/review 的 audit 条目保留 compact findings；批准只清 blockers、保留 findings，EXECUTE 提示展示最多 5 条。
+- **边界**：`childInheritedMode("OFF")` 落到 RESEARCH；`manageSandbox:false` 且默认沙箱非只读时独立审查失败关闭；审查员 deny 补齐 `present`/`todo_write`/`create_goal`/`update_goal`/`working_directory`；非 EXECUTE 拒绝 `office_convert`/`office_recalculate`。
 
 ## 0.8.0 变更（2026-12-07）
 

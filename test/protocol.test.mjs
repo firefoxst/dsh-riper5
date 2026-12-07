@@ -13,6 +13,7 @@ import {
 	isApprovalCommand,
 	isApprovalOverride,
 	isBlockedDecision,
+	isCancelReviewRequest,
 	isDescendantSession,
 	isIndependentReviewRequest,
 	isMutatingInvocation,
@@ -167,7 +168,7 @@ test("subagent headers expose parent and seeded-fork markers", () => {
 	assert.equal(isSeededFork({}), false);
 	assert.equal(childInheritedMode("EXECUTE"), "RESEARCH");
 	assert.equal(childInheritedMode("PLAN"), "PLAN");
-	assert.equal(childInheritedMode("OFF"), "OFF");
+	assert.equal(childInheritedMode("OFF"), "RESEARCH");
 	assert.equal(childInheritedMode(null), "RESEARCH");
 	assert.equal(childInheritedMode("garbage"), "RESEARCH");
 });
@@ -375,6 +376,9 @@ test("mode intents ignore negations, code, quotes and plain mentions", () => {
 	assert.equal(detectModeIntent(fence + "\n进入执行模式\n" + fence), null);
 	assert.equal(detectModeIntent("`进入执行模式`"), null);
 	assert.equal(detectModeIntent("> 进入执行模式"), null);
+	assert.equal(detectModeIntent("引号里的“进入执行模式”不触发"), null);
+	assert.equal(detectModeIntent("反向引号”进入审查模式“不触发"), null);
+	assert.equal(detectModeIntent("“进入规划模式”"), null);
 	assert.equal(detectModeIntent("退出这个目录"), null);
 	assert.equal(detectModeIntent("开始执行计划"), null);
 	assert.equal(detectModeIntent("继续"), null);
@@ -385,6 +389,8 @@ test("conditional wording blocks an immediate switch", () => {
 	assert.deepEqual(detectModeIntent("如果没问题就进入执行模式"), { target: "EXECUTE", reason: "conditional" });
 	assert.deepEqual(detectModeIntent("测试通过后进入执行模式"), { target: "EXECUTE", reason: "conditional" });
 	assert.deepEqual(detectModeIntent("明天再进入执行模式"), { target: "EXECUTE", reason: "conditional" });
+	assert.deepEqual(detectModeIntent("修订后进入执行模式"), { target: "EXECUTE", reason: "conditional" });
+	assert.equal(isApprovalCommand("修订后进入执行模式"), false);
 });
 
 test("two distinct targets block the switch", () => {
@@ -422,6 +428,17 @@ test("review, override and blocked-decision commands are exact", () => {
 	assert.equal(isIndependentReviewRequest("独立审查"), true);
 	assert.equal(isIndependentReviewRequest("用独立审查员"), true);
 	assert.equal(isIndependentReviewRequest("独立审查一下"), false);
+	assert.equal(isIndependentReviewRequest("进入审查模式。独立审查"), true);
+	assert.equal(isIndependentReviewRequest("先做 X，然后独立审查"), true);
+	assert.equal(isIndependentReviewRequest("不要独立审查"), false);
+	assert.equal(isIndependentReviewRequest("“独立审查”"), false);
+	assert.equal(isIndependentReviewRequest("“进入审查模式。独立审查”"), false);
+	assert.equal(isSelfReviewRequest("进入规划模式。审查"), true);
+	assert.equal(isSelfReviewRequest("进入审查模式。审查计划"), true);
+	assert.equal(isSelfReviewRequest("进入审查模式"), false);
+	assert.equal(isCancelReviewRequest("取消审查"), true);
+	assert.equal(isCancelReviewRequest("进入审查模式。取消审查"), true);
+	assert.equal(isCancelReviewRequest("取消审查一下"), false);
 	assert.equal(isBlockedDecision("修改"), "revise");
 	assert.equal(isBlockedDecision("取消计划"), "cancel");
 	assert.equal(isBlockedDecision("回到规划"), "replan");

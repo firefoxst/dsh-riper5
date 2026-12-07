@@ -3,12 +3,13 @@ import test from "node:test";
 import plugin from "../lib/index.js";
 
 /** Minimal Host mock: one root agent, no storage, optional services. */
-function harness(services = {}) {
+function harness(services = {}, childAgent = null) {
 	const captured = {
 		guard: null,
 		tools: new Map(),
 		handlers: new Map(),
 		command: null,
+		section: null,
 		events: []
 	};
 	const session = {
@@ -19,10 +20,21 @@ function harness(services = {}) {
 		}
 	};
 	const agent = { session };
+	const agents = {
+		list() {
+			return childAgent === null ? [agent] : [agent, childAgent];
+		},
+		get(id) {
+			return childAgent !== null && String(id) === String(childAgent.session.id) ? childAgent : undefined;
+		},
+		turnBoundaryOf() {
+			return { openTurnStartSeq: null };
+		}
+	};
 	const inner = {
 		logger: { warn() {} },
 		get(name) {
-			return services[name];
+			return name === "agents" ? agents : services[name];
 		},
 		on(name, handler) {
 			captured.handlers.set(name, handler);
@@ -45,7 +57,8 @@ function harness(services = {}) {
 			getSectionOrder() {
 				return 500;
 			},
-			section() {
+			section(section) {
+				captured.section = section;
 				return () => {};
 			}
 		},
@@ -59,17 +72,7 @@ function harness(services = {}) {
 				return { mode: "read-only" };
 			}
 		},
-		agents: {
-			list() {
-				return [agent];
-			},
-			get() {
-				return undefined;
-			},
-			turnBoundaryOf() {
-				return { openTurnStartSeq: null };
-			}
-		}
+		agents
 	};
 	const ctx = {
 		effect() {
@@ -82,8 +85,8 @@ function harness(services = {}) {
 	return { ctx, agent, captured };
 }
 
-async function applied(config = {}, services = {}) {
-	const mock = harness(services);
+async function applied(config = {}, services = {}, childAgent = null) {
+	const mock = harness(services, childAgent);
 	await plugin.apply(mock.ctx, config);
 	const preStep = mock.captured.handlers.get("agent/pre-step");
 	assert.equal(typeof preStep, "function");
@@ -92,16 +95,23 @@ async function applied(config = {}, services = {}) {
 	return mock;
 }
 
-function send(mock, text, id = "m1") {
+function sendTo(mock, agent, text, id = "m1") {
 	const handler = mock.captured.handlers.get("agent/inbox/inserted");
 	assert.equal(typeof handler, "function");
-	handler({ agent: mock.agent, message: { id, source: { kind: "user" }, content: [{ type: "text", text }] } });
+	handler({ agent, message: { id, source: { kind: "user" }, content: [{ type: "text", text }] } });
+}
+
+function send(mock, text, id = "m1") {
+	sendTo(mock, mock.agent, text, id);
+}
+
+function statusOf(mock, agent) {
+	assert.equal(typeof mock.captured.command, "object");
+	return mock.captured.command.handler({ agent, rawInput: "" }).text;
 }
 
 function status(mock) {
-	assert.equal(typeof mock.captured.command, "object");
-	const result = mock.captured.command.handler({ agent: mock.agent, rawInput: "" });
-	return result.text;
+	return statusOf(mock, mock.agent);
 }
 
 function tool(mock, name) {
@@ -126,6 +136,58 @@ function fakeSubagents(findings = []) {
 				result: Promise.resolve({ stopReason: "completed", structured: { findings } }),
 				dispose: async () => {}
 			};
+		}
+	};
+}
+
+const PLAN_TEXT = ["# Fix", "## 目标", "fix it", "## 步骤", "1. change a.ts", "## 验证方式", "node --test"].join("\n");
+
+async function toExecute(mock) {
+	send(mock, "进入规划模式", "m-plan");
+	const propose = tool(mock, "propose_plan");
+	await propose.definition.execute({ plan: PLAN_TEXT }, { agent: mock.agent });
+	send(mock, "进入执行模式", "m-exec");
+	assert.match(status(mock), /模式：EXECUTE/u);
+}
+
+/** A subagents service whose activation result stays pending until resolved. */
+function deferredSubagents() {
+	let resolveResult;
+	const activation = {
+		childId: "reviewer-1",
+		disposed: 0,
+		result: new Promise((resolve) => { resolveResult = resolve; }),
+		dispose() {
+			this.disposed += 1;
+			return Promise.resolve();
+		}
+	};
+	return {
+		activation,
+		resolve(value) {
+			resolveResult(value);
+		},
+		service: {
+			getProvider() {
+				return {
+					prepareContinuable() {},
+					inheritsParentContext: false,
+					capabilities: { outputSchema: true }
+				};
+			},
+			async startActivation() {
+				return activation;
+			}
+		}
+	};
+}
+
+function reviewerChild() {
+	return {
+		session: {
+			id: "reviewer-1",
+			header: { cwd: "D:\\Workspace\\Demo", isSeeded: false, origin: "subagent", parentSession: "session-root" },
+			append() {}
 		}
 	};
 }
@@ -203,6 +265,8 @@ test("review entry and a self-review blocker end the turn, and 回到规划 retu
 	const blockedCommand = mock.captured.command.handler({ agent: mock.agent, rawInput: "execute" });
 	assert.equal(blockedCommand.kind, "error");
 	assert.match(blockedCommand.text, /阻断/u);
+	send(mock, "审查", "m-self-retry");
+	await assert.rejects(() => review.definition.execute({ findings: [] }, { agent: mock.agent }), /未处理阻断/u);
 	send(mock, "回到规划", "m3");
 	assert.match(status(mock), /模式：PLAN/u);
 });
@@ -331,4 +395,133 @@ test("an independent implementation review uses the reviewer's findings", async 
 	assert.equal(result.accepted, true);
 	assert.equal(result.reviewer.agentId, "reviewer-1");
 	assert.match(status(mock), /最近审查：独立审查/u);
+});
+
+test("a combined review sentence records the independent request", async () => {
+	const mock = await applied();
+	await toExecute(mock);
+	send(mock, "进入审查模式。独立审查", "m-review");
+	assert.match(status(mock), /模式：REVIEW/u);
+	assert.match(status(mock), /待处理审查：独立审查/u);
+	const review = tool(mock, "submit_review");
+	await assert.rejects(() => review.definition.execute({}, { agent: mock.agent }), /没有 subagents|无法启动独立审查员/u);
+});
+
+test("quoted examples do not switch modes or record reviews", async () => {
+	const mock = await applied();
+	send(mock, "我测试到“进入审查模式。独立审查”不好用", "m-quote");
+	assert.match(status(mock), /模式：RESEARCH/u);
+	assert.doesNotMatch(status(mock), /待处理审查/u);
+	send(mock, "报告：”进入规划模式“同样只是示例", "m-quote2");
+	assert.match(status(mock), /模式：RESEARCH/u);
+});
+
+test("cancel review clears a failed independent request and permits approval", async () => {
+	const mock = await applied();
+	send(mock, "进入规划模式", "m-plan");
+	const propose = tool(mock, "propose_plan");
+	await propose.definition.execute({ plan: PLAN_TEXT }, { agent: mock.agent });
+	send(mock, "独立审查", "m-ind");
+	assert.match(status(mock), /待处理审查：独立审查/u);
+	const review = tool(mock, "review_plan");
+	await assert.rejects(() => review.definition.execute({}, { agent: mock.agent }), /没有 subagents|无法启动独立审查员/u);
+	assert.match(status(mock), /待处理审查：独立审查/u);
+	send(mock, "取消审查", "m-cancel");
+	assert.doesNotMatch(status(mock), /待处理审查/u);
+	send(mock, "进入执行模式", "m-go");
+	assert.match(status(mock), /模式：EXECUTE/u);
+});
+
+test("/mode off during an independent review disposes the reviewer and keeps it read-only", async () => {
+	const deferred = deferredSubagents();
+	const child = reviewerChild();
+	const mock = await applied({}, { subagents: deferred.service }, child);
+	send(mock, "进入规划模式", "m-plan");
+	const propose = tool(mock, "propose_plan");
+	await propose.definition.execute({ plan: PLAN_TEXT }, { agent: mock.agent });
+	send(mock, "独立审查", "m-ind");
+	const review = tool(mock, "review_plan");
+	const pendingReview = review.definition.execute({}, { agent: mock.agent }).then(
+		() => "resolved",
+		(error) => `rejected:${error.message}`
+	);
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	send(mock, "退出", "m-off");
+	assert.match(status(mock), /模式：OFF/u);
+	assert.equal(deferred.activation.disposed >= 1, true);
+	assert.match(statusOf(mock, child), /模式：RESEARCH/u);
+	assert.doesNotMatch(statusOf(mock, child), /模式：OFF/u);
+	deferred.resolve({ stopReason: "completed", structured: { findings: [] } });
+	assert.match(await pendingReview, /rejected:.*(审查已取消|独立审查失败)/u);
+	send(mock, "进入研究模式", "m-research");
+	assert.match(status(mock), /模式：RESEARCH/u);
+});
+
+test("a blocker cannot be cleared by self review or an unchanged plan", async () => {
+	const mock = await applied();
+	send(mock, "进入规划模式", "m-plan");
+	const propose = tool(mock, "propose_plan");
+	await propose.definition.execute({ plan: PLAN_TEXT }, { agent: mock.agent });
+	send(mock, "审查", "m-review");
+	const review = tool(mock, "review_plan");
+	const blocked = await review.definition.execute(
+		{ findings: [{ severity: "blocker", evidence: "boom" }] },
+		{ agent: mock.agent }
+	);
+	assert.equal(blocked.status, "blocked");
+	send(mock, "审查", "m-again");
+	await assert.rejects(() => review.definition.execute({ findings: [] }, { agent: mock.agent }), /未处理阻断/u);
+	await assert.rejects(() => propose.definition.execute({ plan: PLAN_TEXT }, { agent: mock.agent }), /相同/u);
+	send(mock, "进入研究模式", "m-research");
+	send(mock, "进入规划模式", "m-plan2");
+	await assert.rejects(() => propose.definition.execute({ plan: PLAN_TEXT }, { agent: mock.agent }), /相同/u);
+	const draft = await propose.definition.execute(
+		{ plan: PLAN_TEXT.replace("change a.ts", "change b.ts") },
+		{ agent: mock.agent }
+	);
+	assert.equal(draft.status, "draft");
+	assert.doesNotMatch(status(mock), /个阻断项/u);
+});
+
+test("review completion replaces the stale notice and approval keeps findings", async () => {
+	const mock = await applied();
+	send(mock, "进入规划模式", "m-plan");
+	const propose = tool(mock, "propose_plan");
+	await propose.definition.execute({ plan: PLAN_TEXT }, { agent: mock.agent });
+	send(mock, "审查", "m-review");
+	const review = tool(mock, "review_plan");
+	const result = await review.definition.execute(
+		{ findings: [{ severity: "warning", file: "a.ts", line: 1, evidence: "weak test" }] },
+		{ agent: mock.agent }
+	);
+	assert.equal(result.status, "clear");
+	assert.doesNotMatch(status(mock), /已记录自审请求/u);
+	assert.match(status(mock), /自审完成/u);
+	send(mock, "进入执行模式", "m-go");
+	assert.match(status(mock), /模式：EXECUTE/u);
+	const prompt = mock.captured.section.text({ agent: mock.agent });
+	assert.match(prompt, /审查 findings/u);
+	assert.match(prompt, /weak test/u);
+});
+
+test("independent review fails closed without sandbox management", async () => {
+	const mock = await applied({ manageSandbox: false });
+	send(mock, "进入规划模式", "m-plan");
+	const propose = tool(mock, "propose_plan");
+	await propose.definition.execute({ plan: PLAN_TEXT }, { agent: mock.agent });
+	send(mock, "独立审查", "m-ind");
+	const review = tool(mock, "review_plan");
+	await assert.rejects(() => review.definition.execute({}, { agent: mock.agent }), /manageSandbox|只读沙箱/u);
+});
+
+test("submit_review without an independent request explains both paths", async () => {
+	const mock = await applied();
+	await toExecute(mock);
+	const reviewCommand = mock.captured.command.handler({ agent: mock.agent, rawInput: "review" });
+	assert.equal(reviewCommand.kind, "success", reviewCommand.text);
+	const review = tool(mock, "submit_review");
+	await assert.rejects(
+		() => review.definition.execute({}, { agent: mock.agent }),
+		/未记录独立审查请求.*自审请提交 findings/u
+	);
 });

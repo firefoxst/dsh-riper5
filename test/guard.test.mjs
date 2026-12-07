@@ -109,11 +109,27 @@ test("team task mutations are EXECUTE-only", () => {
 	assert.equal(denied({ mode: "EXECUTE", planApproved: true, planId: "p1", contract, name: "team_task_create", args: {} }), false);
 });
 
+test("office write tools are EXECUTE-only", () => {
+	assert.equal(denied({ mode: "RESEARCH", name: "office_convert", args: {} }), true);
+	assert.equal(denied({ mode: "PLAN", name: "office_recalculate", args: {} }), true);
+	assert.equal(denied({ mode: "PLAN", name: "office_render", args: {} }), false);
+	assert.equal(denied({ mode: null, name: "office_convert", args: {} }), true);
+	assert.equal(denied({ mode: "EXECUTE", planApproved: true, planId: "p1", contract, name: "office_convert", args: {} }), false);
+});
+
 test("reviewer prefilter leaves the ordinary guard checks active", () => {
 	assert.equal(reviewerToolDenied("bash", {}), null);
 	assert.equal(denied({ mode: "RESEARCH", name: "bash", args: {}, config: { ...config, strictBash: true } }), true);
 	assert.equal(reviewerToolDenied("run_code", {}), null);
 	assert.equal(denied({ mode: "RESEARCH", name: "run_code", args: {}, sandboxMode: "workspace-write" }), true);
+});
+
+test("reviewer prefilter denies UI, goal, and directory mutations", () => {
+	for (const name of ["present", "todo_write", "create_goal", "update_goal", "working_directory"]) {
+		assert.equal(typeof reviewerToolDenied(name, {}), "string", name);
+	}
+	assert.equal(reviewerToolDenied("read", {}), null);
+	assert.equal(reviewerToolDenied("session_search", {}), null);
 });
 
 test("refusals name the real reason without the misleading prefix", () => {

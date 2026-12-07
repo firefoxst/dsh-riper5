@@ -212,3 +212,72 @@ test("a notice is stored and cleared by the next plan/mode", () => {
 	const next = applyPlan(planning(), { planId: "p2", hash: "h2", files: ["a.js"], text: "# plan", base });
 	assert.equal(next.notice, null);
 });
+
+test("blockedHash survives mode round-trips and clears on new plan, OFF and review clear", () => {
+	const draft = applyPlan(planning(), { planId: "p1", hash: "h", files: ["a.js"], text: "# plan", base });
+	const blocked = applyPlanReview(draft, {
+		planId: "p1",
+		hash: "h",
+		findings: [{ severity: "blocker", evidence: "boom" }],
+		blockers: 1,
+		scope: "self",
+		reviewer: null
+	});
+	assert.equal(blocked.blockedHash, "h");
+	const research = applyMode(blocked, { mode: "RESEARCH", planId: null, planApproved: false, contract: null, sandboxBefore: "workspace-write" });
+	assert.equal(research.blockedHash, "h");
+	const off = applyMode(research, { mode: "OFF", planId: null, planApproved: false, contract: null, sandboxBefore: null });
+	assert.equal(off.blockedHash, null);
+	const replanned = applyPlan(research, { planId: "p2", hash: "h2", files: ["a.js"], text: "# plan", base });
+	assert.equal(replanned.blockedHash, null);
+	assert.equal(replanned.blockers, 0);
+});
+
+test("implementation review blockers also record blockedHash", () => {
+	const reviewOf = { planId: "p1", hash: "h", files: ["a.js"], base };
+	const state = applyReview({ ...initialState(), mode: "REVIEW", reviewOf, planText: "# plan" }, {
+		conclusion: "实施偏离规划",
+		blockers: 1,
+		planId: "p1",
+		hash: "h",
+		files: ["a.js"],
+		base,
+		findings: [{ severity: "blocker", evidence: "missing test" }],
+		scope: "self",
+		reviewer: null
+	});
+	assert.equal(state.blockedHash, "h");
+	assert.equal(normalizeState({ blockedHash: "h" }).blockedHash, "h");
+	assert.equal(normalizeState({ blockedHash: "" }).blockedHash, null);
+});
+
+test("review audit entries keep compact findings", () => {
+	const draft = applyPlan(planning(), { planId: "p1", hash: "h", files: ["a.js"], text: "# plan", base });
+	const reviewed = applyPlanReview(draft, {
+		planId: "p1",
+		hash: "h",
+		findings: [{ severity: "warning", file: "a.js", line: 3, evidence: "weak test" }],
+		blockers: 0,
+		scope: "self",
+		reviewer: null
+	});
+	const planAudit = reviewed.audit.at(-1);
+	assert.equal(planAudit.kind, "plan-review");
+	assert.equal(planAudit.findings.length, 1);
+	assert.equal(planAudit.findings[0].evidence, "weak test");
+	const reviewOf = { planId: "p1", hash: "h", files: ["a.js"], base };
+	const reviewedImpl = applyReview({ ...initialState(), mode: "REVIEW", reviewOf, planText: "# plan" }, {
+		conclusion: "实施与规划完全匹配",
+		blockers: 0,
+		planId: "p1",
+		hash: "h",
+		files: ["a.js"],
+		base,
+		findings: [{ severity: "info", evidence: "note" }],
+		scope: "self",
+		reviewer: null
+	});
+	const implAudit = reviewedImpl.audit.at(-1);
+	assert.equal(implAudit.kind, "review");
+	assert.equal(implAudit.findings[0].evidence, "note");
+});
