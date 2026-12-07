@@ -5,8 +5,8 @@
 ## 上下文预算纪律
 
 1. **只读片段**：先 `grep` 定位，再用 `read` 的 `offset/limit` 取需要的行；只有文件少于 200 行且需要整体判断时才整篇读。
-2. **精确 Inspect**：只用 `cordis_inspect_query` 的精确查询（指定 service / event / config 名）；不拉全量目录，单次输出超过 20 KB 就停手改精确查询。
-3. **批量操作**：多文件只读分析用一次 `run_code` 脚本完成，不要十几次 `read`/`grep` 往返。
+2. **精确 Inspect**：若当前部署提供 `cordis_inspect_query`，只用精确查询（指定 service / event / config 名）；否则用只读 `grep`/`read` 定位。不拉全量目录，单次输出超过 20 KB 就停手改精确查询。
+3. **批量操作**：多文件只读分析优先交给 subagent；若当前部署提供 `run_code`，可一次脚本完成，不要十几次 `read`/`grep` 往返。
 4. **会话卫生**：长任务滚动换会话；跨天任务不复用同一场上下文。
 5. **隔离调研**：一次性调研交给 subagent，父会话只收结论，不接收中间工具输出。
 

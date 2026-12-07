@@ -261,6 +261,7 @@ test("review entry and a self-review blocker end the turn, and 回到规划 retu
 	);
 	assert.equal(result.accepted, false);
 	assert.equal(concluded, 1);
+	assert.match(mock.captured.section.text({ agent: mock.agent }), /自审被禁/u);
 	assert.match(status(mock), /阻断等待/u);
 	const blockedCommand = mock.captured.command.handler({ agent: mock.agent, rawInput: "execute" });
 	assert.equal(blockedCommand.kind, "error");
@@ -469,6 +470,7 @@ test("a blocker cannot be cleared by self review or an unchanged plan", async ()
 		{ agent: mock.agent }
 	);
 	assert.equal(blocked.status, "blocked");
+	assert.match(mock.captured.section.text({ agent: mock.agent }), /自审被禁/u);
 	send(mock, "审查", "m-again");
 	await assert.rejects(() => review.definition.execute({ findings: [] }, { agent: mock.agent }), /未处理阻断/u);
 	await assert.rejects(() => propose.definition.execute({ plan: PLAN_TEXT }, { agent: mock.agent }), /相同/u);
