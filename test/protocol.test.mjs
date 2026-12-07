@@ -3,10 +3,17 @@ import test from "node:test";
 const cwd = "D:\\Workspace\\Demo";
 
 import {
+	childInheritedMode,
 	contractAllows,
 	createPlanId,
 	effectiveCwdOf,
+	isDescendantSession,
+	isMutatingInvocation,
+	isSeededFork,
+	isSubagentSession,
 	nearMissModePhrase,
+	ownedJobRows,
+	parentSessionIdOf,
 	parseFileTokens,
 	resolveModePhrase,
 	validatePlan,
@@ -105,9 +112,60 @@ test("createPlanId keeps the plan id shape and its minting time", () => {
 
 test("contract matching folds case on Windows", () => {
 	const cwd = "D:\\Workspace\\Demo";
-	const allowed = contractAllows({ files: ["src/app.ts"] }, "SRC/App.ts", cwd);
+	const allowed = contractAllows({ files: ["src/app.ts"], base: cwd }, "SRC/App.ts", cwd);
 	assert.equal(allowed, process.platform === "win32");
-	assert.equal(contractAllows({ files: ["src/app.ts"] }, "src/other.ts", cwd), false);
+	assert.equal(contractAllows({ files: ["src/app.ts"], base: cwd }, "src/other.ts", cwd), false);
+});
+
+test("contract declared paths use the approval base, not the current cwd", () => {
+	const base = "D:\\Workspace\\demo";
+	const later = "D:\\Workspace\\demo\\sub";
+	assert.equal(contractAllows({ files: ["a.ts"], base }, "a.ts", base), true);
+	assert.equal(contractAllows({ files: ["a.ts"], base }, "D:\\Workspace\\demo\\a.ts", later), true);
+	assert.equal(contractAllows({ files: ["a.ts"], base }, "a.ts", later), false);
+	assert.equal(contractAllows({ files: ["a.ts"] }, "a.ts", base), false);
+});
+
+test("mutating invocations distinguish str_replace_editor view from writes", () => {
+	assert.equal(isMutatingInvocation("write", { file_path: "a.ts" }), true);
+	assert.equal(isMutatingInvocation("str_replace_editor", { command: "view", path: "a.ts" }), false);
+	assert.equal(isMutatingInvocation("str_replace_editor", { command: "create", path: "a.ts" }), true);
+	assert.equal(isMutatingInvocation("str_replace_editor", { path: "a.ts" }), true);
+	assert.equal(isMutatingInvocation("read", {}), false);
+});
+
+test("subagent headers expose parent and seeded-fork markers", () => {
+	assert.equal(isSubagentSession({ origin: "subagent", parentSession: "root" }), true);
+	assert.equal(isSubagentSession({}), false);
+	assert.equal(parentSessionIdOf({ header: { parentSession: "root" } }), "root");
+	assert.equal(parentSessionIdOf({ header: {} }), null);
+	assert.equal(isSeededFork({ isSeeded: true }), true);
+	assert.equal(isSeededFork({}), false);
+	assert.equal(childInheritedMode("EXECUTE"), "RESEARCH");
+	assert.equal(childInheritedMode("PLAN"), "PLAN");
+	assert.equal(childInheritedMode("OFF"), "OFF");
+	assert.equal(childInheritedMode(null), "RESEARCH");
+	assert.equal(childInheritedMode("garbage"), "RESEARCH");
+});
+
+test("descendant detection walks parentSession and stops at seeded forks", () => {
+	const headers = new Map([
+		["root", {}],
+		["child", { parentSession: "root" }],
+		["grand", { parentSession: "child" }],
+		["fork", { parentSession: "root", isSeeded: true }],
+		["forkChild", { parentSession: "fork" }]
+	]);
+	assert.equal(isDescendantSession({ header: headers.get("child") }, "root", headers), true);
+	assert.equal(isDescendantSession({ header: headers.get("grand") }, "root", headers), true);
+	assert.equal(isDescendantSession({ header: headers.get("fork") }, "root", headers), false);
+	assert.equal(isDescendantSession({ header: headers.get("forkChild") }, "root", headers), false);
+	assert.equal(isDescendantSession({ header: headers.get("child") }, "other", headers), false);
+});
+
+test("owned job rows exclude unowned host jobs", () => {
+	assert.deepEqual(ownedJobRows([{ id: "a", owner: "s1" }, { id: "b" }, { id: "c", owner: "s2" }], "s1").map((row) => row.id), ["a"]);
+	assert.deepEqual(ownedJobRows(null, "s1"), []);
 });
 
 test("a verification section written as a fenced command block still counts", () => {

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { guardDecision } from "../lib/protocol.js";
+import { reviewerToolDenied } from "../lib/review.js";
 
 const cwd = "D:\\Workspace\\Demo";
-const contract = { files: ["src/app.ts"], hash: "h" };
+const contract = { files: ["src/app.ts"], hash: "h", base: cwd };
 const config = {
 	shellTools: ["bash", "pwsh", "powershell", "shell"],
 	mcpReadOnlyTools: ["mcp__search*"],
@@ -80,6 +81,32 @@ test("OFF leaves tools alone except the explicit deny lists", () => {
 	assert.equal(denied({ mode: "OFF", name: "bash", args: { sandbox_permissions: "danger-full-access" } }), false);
 	assert.equal(denied({ mode: "OFF", name: "write", args: { file_path: "a.ts" }, config: { ...config, denyTools: ["write"] } }), true);
 	assert.equal(denied({ mode: "OFF", name: "mcp__write__file", args: {}, config: { ...config, denyPrefixes: ["mcp__"] } }), true);
+});
+
+test("run_code cannot self-escalate outside EXECUTE", () => {
+	assert.equal(denied({ mode: "RESEARCH", name: "run_code", args: { sandbox_permissions: "danger-full-access" }, sandboxMode: "read-only" }), true);
+	assert.equal(denied({ mode: "PLAN", name: "run_code", args: { sandbox_permissions: "workspace-write" }, sandboxMode: "read-only" }), true);
+	assert.equal(denied({ mode: "RESEARCH", name: "run_code", args: {}, sandboxMode: "read-only" }), false);
+});
+
+test("str_replace_editor view is read-only, mutations follow the contract", () => {
+	assert.equal(denied({ mode: "PLAN", name: "str_replace_editor", args: { command: "view", path: "a.ts" } }), false);
+	assert.equal(denied({ mode: "PLAN", name: "str_replace_editor", args: { command: "create", path: "a.ts" } }), true);
+	assert.equal(denied({ mode: "EXECUTE", planApproved: true, planId: "p1", contract, name: "str_replace_editor", args: { command: "create", path: "src/app.ts" } }), false);
+	assert.equal(denied({ mode: "EXECUTE", planApproved: true, planId: "p1", contract, name: "str_replace_editor", args: { command: "create", path: "src/evil.ts" } }), true);
+	assert.equal(denied({ mode: "EXECUTE", planApproved: true, planId: "p1", contract, name: "str_replace_editor", args: { command: "view", path: "src/evil.ts" } }), false);
+});
+
+test("team task mutations are EXECUTE-only", () => {
+	assert.equal(denied({ mode: "PLAN", name: "team_task_create", args: {} }), true);
+	assert.equal(denied({ mode: "EXECUTE", planApproved: true, planId: "p1", contract, name: "team_task_create", args: {} }), false);
+});
+
+test("reviewer prefilter leaves the ordinary guard checks active", () => {
+	assert.equal(reviewerToolDenied("bash", {}), null);
+	assert.equal(denied({ mode: "RESEARCH", name: "bash", args: {}, config: { ...config, strictBash: true } }), true);
+	assert.equal(reviewerToolDenied("run_code", {}), null);
+	assert.equal(denied({ mode: "RESEARCH", name: "run_code", args: {}, sandboxMode: "workspace-write" }), true);
 });
 
 test("refusals name the real reason without the misleading prefix", () => {

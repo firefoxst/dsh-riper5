@@ -1,7 +1,6 @@
 {
   "meta": {
     "title": "RIPER-5 会话协议",
-    "description": "会话级状态机：沙箱闸、工具闸与审批/审查协议。用 /mode 切换模式。",
-    "detail": "docs/DETAIL.md"
+    "description": "会话级状态机：沙箱闸、工具闸与按风险分级的审查。用 /mode 切换模式；非 EXECUTE 只读，EXECUTE 只写批准的契约文件；保护路径走完整独立审查，普通代码走轻量独立审查，低风险文档/测试走人工审查。"
   }
 }

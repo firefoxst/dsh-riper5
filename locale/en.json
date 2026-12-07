@@ -1,7 +1,6 @@
 {
   "meta": {
     "title": "RIPER-5 session protocol",
-    "description": "Session state machine with a sandbox gate, a tool guard and an approval/review protocol. Switch modes with /mode.",
-    "detail": "docs/DETAIL.md"
+    "description": "Session state machine with a sandbox gate, a tool guard and risk-tiered review. Switch modes with /mode; non-EXECUTE modes are read-only, EXECUTE writes only approved contract files, and review is independent for protected paths, scoped for ordinary code, or human-approved for low-risk docs/tests."
   }
 }

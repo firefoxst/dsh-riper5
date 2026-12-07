@@ -15,6 +15,8 @@ import {
 	shouldReviewPlan
 } from "../lib/state.js";
 
+const base = "D:\\Workspace\\Demo";
+
 test("normalizeState is total and yields the full shape", () => {
 	assert.deepEqual(normalizeState(undefined), initialState());
 	assert.deepEqual(normalizeState(null), initialState());
@@ -30,19 +32,19 @@ test("a fresh mode transition records the mode and the pre-engagement sandbox", 
 });
 
 test("a submitted plan clears the approval and keeps the plan text", () => {
-	const state = applyPlan(initialState(), { planId: "p1-123", hash: "abc", files: ["a.js"], text: "# plan" });
+	const state = applyPlan(initialState(), { planId: "p1-123", hash: "abc", files: ["a.js"], text: "# plan", base });
 	assert.equal(state.planId, "p1-123");
 	assert.equal(state.planApproved, false);
-	assert.deepEqual(state.contract, { files: ["a.js"], hash: "abc" });
+	assert.deepEqual(state.contract, { files: ["a.js"], hash: "abc", base });
 	assert.equal(state.planText, "# plan");
 });
 
 test("EXECUTE carries the approval, and REVIEW binds the executed plan", () => {
-	let state = applyPlan(initialState(), { planId: "p1-123", hash: "abc", files: ["a.js"], text: "# plan" });
-	state = applyMode(state, { mode: "EXECUTE", planId: "p1-123", planApproved: true, contract: { files: ["a.js"], hash: "abc" }, sandboxBefore: "workspace-write" });
+	let state = applyPlan(initialState(), { planId: "p1-123", hash: "abc", files: ["a.js"], text: "# plan", base });
+	state = applyMode(state, { mode: "EXECUTE", planId: "p1-123", planApproved: true, contract: { files: ["a.js"], hash: "abc", base }, sandboxBefore: "workspace-write" });
 	assert.equal(hasApprovedPlan(state), true);
 	state = applyMode(state, { mode: "REVIEW", planId: null, planApproved: false, contract: null, sandboxBefore: "workspace-write" });
-	assert.deepEqual(state.reviewOf, { planId: "p1-123", hash: "abc", files: ["a.js"] });
+	assert.deepEqual(state.reviewOf, { planId: "p1-123", hash: "abc", files: ["a.js"], base });
 	assert.equal(hasApprovedPlan(state), false);
 });
 
@@ -78,7 +80,7 @@ test("the audit trail is bounded", () => {
 });
 
 test("a stored record round-trips through the record schema", () => {
-	const state = applyReview(applyPlan(initialState(), { planId: "p1", hash: "h", files: ["a.js"], text: "# plan" }), { blockers: 1, conclusion: "实施偏离规划", planId: "p1", hash: "h", files: ["a.js"], reviewer: { agentId: "a", provider: "spawn", model: null } });
+	const state = applyReview(applyPlan(initialState(), { planId: "p1", hash: "h", files: ["a.js"], text: "# plan", base }), { blockers: 1, conclusion: "实施偏离规划", planId: "p1", hash: "h", files: ["a.js"], reviewer: { agentId: "a", provider: "spawn", model: null } });
 	assert.deepEqual(normalizeState(JSON.parse(JSON.stringify(state))), state);
 });
 
@@ -94,21 +96,27 @@ test("a damaged record degrades to a usable state instead of throwing", () => {
 });
 
 test("entering PLAN starts a fresh review engagement", () => {
-	const executing = applyMode(initialState(), { mode: "EXECUTE", planId: "p1", planApproved: true, contract: { files: ["a.js"], hash: "h" }, sandboxBefore: "workspace-write" });
-	const planning = applyMode({ ...executing, lastReviewedHash: "h" }, { mode: "PLAN", planId: null, planApproved: false, contract: null });
+	const executing = applyMode(initialState(), { mode: "EXECUTE", planId: "p1", planApproved: true, contract: { files: ["a.js"], hash: "h", base }, sandboxBefore: "workspace-write" });
+	const planning = applyMode({ ...executing, lastReviewedHash: "h", lastReviewScope: "independent", lastReviewedBase: base }, { mode: "PLAN", planId: null, planApproved: false, contract: null });
 	assert.equal(planning.lastReviewedHash, null);
-	assert.equal(shouldReviewPlan(planning, "h"), true);
+	assert.equal(planning.lastReviewScope, null);
+	assert.equal(planning.lastReviewedBase, null);
+	assert.equal(shouldReviewPlan(planning, "h", "independent", base), true);
 	assert.equal(hasApprovedPlan(planning), false);
 });
 
 test("a reviewed plan body skips its next review until the text changes", () => {
-	const reviewed = applyPlanReview(initialState(), { hash: "abc", findings: [], blockers: 0, reviewer: null, accepted: true });
+	const reviewed = applyPlanReview(initialState(), { hash: "abc", findings: [], blockers: 0, reviewer: null, accepted: true, scope: "independent", base });
 	assert.equal(reviewed.lastReviewedHash, "abc");
-	assert.equal(shouldReviewPlan(reviewed, "abc"), false);
-	assert.equal(shouldReviewPlan(reviewed, "def"), true);
-	const submitted = applyPlan(initialState(), { planId: "p1", hash: "abc", files: ["a.js"], text: "# plan" });
+	assert.equal(reviewed.lastReviewScope, "independent");
+	assert.equal(reviewed.lastReviewedBase, base);
+	assert.equal(shouldReviewPlan(reviewed, "abc", "independent", base), false);
+	assert.equal(shouldReviewPlan(reviewed, "def", "independent", base), true);
+	assert.equal(shouldReviewPlan(reviewed, "abc", "scoped", base), true);
+	assert.equal(shouldReviewPlan(reviewed, "abc", "independent", "D:\\Other"), true);
+	const submitted = applyPlan(initialState(), { planId: "p1", hash: "abc", files: ["a.js"], text: "# plan", base });
 	assert.equal(submitted.lastReviewedHash, null);
-	assert.equal(shouldReviewPlan(submitted, "abc"), true);
+	assert.equal(shouldReviewPlan(submitted, "abc", "scoped", base), true);
 });
 
 test("a blocked plan body is reviewed again when resubmitted", () => {
@@ -117,14 +125,16 @@ test("a blocked plan body is reviewed again when resubmitted", () => {
 		findings: [{ severity: "blocker", file: "a.js", line: 1, evidence: "test" }],
 		blockers: 1,
 		reviewer: null,
-		accepted: false
+		accepted: false,
+		scope: "independent",
+		base
 	});
 	assert.equal(blocked.lastReviewedHash, null);
-	assert.equal(shouldReviewPlan(blocked, "abc"), true);
+	assert.equal(shouldReviewPlan(blocked, "abc", "independent", base), true);
 });
 
 test("a submitted unapproved plan is a draft that /mode execute may approve", () => {
-	const draft = applyPlan(initialState(), { planId: "p1", hash: "h", files: ["a.js"], text: "# plan" });
+	const draft = applyPlan(initialState(), { planId: "p1", hash: "h", files: ["a.js"], text: "# plan", base });
 	assert.equal(hasDraftPlan({ ...draft, mode: "PLAN" }), true);
 	assert.equal(hasDraftPlan(initialState()), false);
 	assert.equal(hasDraftPlan({ ...draft, mode: "PLAN", contract: null }), false);
@@ -133,7 +143,7 @@ test("a submitted unapproved plan is a draft that /mode execute may approve", ()
 });
 
 test("a non-EXECUTE transition clears the approval", () => {
-	const executing = applyMode(initialState(), { mode: "EXECUTE", planId: "p1", planApproved: true, contract: { files: ["a.js"], hash: "h" } });
+	const executing = applyMode(initialState(), { mode: "EXECUTE", planId: "p1", planApproved: true, contract: { files: ["a.js"], hash: "h", base } });
 	const planning = applyMode(executing, { mode: "PLAN", planId: null, planApproved: false, contract: null });
 	assert.equal(planning.planId, null);
 	assert.equal(planning.planApproved, false);
@@ -175,7 +185,7 @@ test("notices are stored, cleared by any mode change, and cleared on a new plan"
 	assert.equal(noticed.notice, "上一条消息已被消费");
 	const modeChanged = applyMode(noticed, { mode: "RESEARCH" });
 	assert.equal(modeChanged.notice, null);
-	const planned = applyPlan(modeChanged, { planId: "p1", hash: "h", files: ["a.js"], text: "# plan" });
+	const planned = applyPlan(modeChanged, { planId: "p1", hash: "h", files: ["a.js"], text: "# plan", base });
 	assert.equal(planned.notice, null);
 });
 
@@ -189,7 +199,7 @@ test("compactFindings caps the list, keeps blockers first, and truncates evidenc
 
 test("normalizeState keeps lastReviewedHash and the notice", () => {
 	const reviewed = applyPlanReview(initialState(), { hash: "abc", findings: [], blockers: 0, reviewer: null, accepted: true });
-	const state = applyNotice(applyPlan(reviewed, { planId: "p1-123", hash: "abc", files: ["a.js"], text: "# plan" }), { text: "hint" });
+	const state = applyNotice(applyPlan(reviewed, { planId: "p1-123", hash: "abc", files: ["a.js"], text: "# plan", base }), { text: "hint" });
 	const restored = normalizeState(JSON.parse(JSON.stringify(state)));
 	assert.deepEqual(restored, state);
 	assert.equal(restored.lastReviewedHash, "abc");
@@ -197,7 +207,55 @@ test("normalizeState keeps lastReviewedHash and the notice", () => {
 
 
 test("legacy records carrying approvedAt normalize without any clock", () => {
-	const normalized = normalizeState({ mode: "EXECUTE", planApproved: true, planId: "p1", contract: { files: ["a.js"], hash: "h" }, approvedAt: 1 });
+	const normalized = normalizeState({ mode: "EXECUTE", planApproved: true, planId: "p1", contract: { files: ["a.js"], hash: "h", base }, approvedAt: 1 });
 	assert.equal("approvedAt" in normalized, false);
 	assert.equal(hasApprovedPlan(normalized), true);
+});
+
+test("a plan review with a blocker invalidates the previous draft", () => {
+	const draft = applyPlan(initialState(), { planId: "p1", hash: "h1", files: ["a.ts"], text: "# A", base });
+	const blocked = applyPlanReview({ ...draft, mode: "PLAN" }, {
+		hash: "h2",
+		findings: [{ severity: "blocker", file: "a.ts", evidence: "x" }],
+		blockers: 1,
+		reviewer: null,
+		accepted: false
+	});
+	assert.equal(blocked.planId, null);
+	assert.equal(blocked.planApproved, false);
+	assert.equal(blocked.contract, null);
+	assert.equal(hasDraftPlan(blocked), false);
+});
+
+test("contracts without a base are invalidated on load", () => {
+	const executing = normalizeState({ mode: "EXECUTE", planApproved: true, planId: "p1", contract: { files: ["a.js"], hash: "h" } });
+	assert.equal(executing.contract, null);
+	assert.equal(hasApprovedPlan(executing), false);
+	const planning = normalizeState({ mode: "PLAN", planId: "p1", contract: { files: ["a.js"], hash: "h" } });
+	assert.equal(planning.contract, null);
+	assert.equal(hasDraftPlan(planning), false);
+});
+
+test("legacy records without review scope or base are reviewed again", () => {
+	const normalized = normalizeState({ mode: "PLAN", lastReviewedHash: "h", lastFindings: [] });
+	assert.equal(normalized.lastReviewScope, null);
+	assert.equal(normalized.lastReviewedBase, null);
+	assert.equal(shouldReviewPlan(normalized, "h", "independent", base), true);
+});
+
+test("implementation reviews keep their tier and contract base", () => {
+	const state = applyReview(initialState(), {
+		conclusion: "实施与规划完全匹配",
+		blockers: 0,
+		planId: "p1",
+		hash: "h",
+		files: ["a.js"],
+		base,
+		findings: [],
+		reviewer: { agentId: "r", provider: "spawn", model: null },
+		scope: "scoped"
+	});
+	assert.equal(state.lastReviewScope, "scoped");
+	assert.equal(state.reviewOf.base, base);
+	assert.equal(state.audit.at(-1).scope, "scoped");
 });

@@ -11,6 +11,10 @@ test("defaults are applied", () => {
 	assert.equal(config.textModeSwitch, true);
 	assert.equal(config.reviewProvider, "spawn");
 	assert.equal(config.reviewTimeoutMs, 600000);
+	assert.equal(config.reviewPolicy, "risk");
+	assert.equal(config.reviewScopedTimeoutMs, 180000);
+	assert.ok(config.reviewProtectedPaths.includes("lib/index.js"));
+	assert.ok(config.reviewLowRiskPaths.includes("test/"));
 	assert.deepEqual(config.denyTools, []);
 	assert.deepEqual(config.mcpReadOnlyTools, []);
 });
@@ -51,4 +55,15 @@ test("review settings are validated", () => {
 	assert.deepEqual(resolveConfig({ reviewAgentOptions: { provider: "spawn", model: "m" } }).reviewAgentOptions, { provider: "spawn", model: "m" });
 	assert.throws(() => resolveConfig({ reviewAgentOptions: { nope: 1 } }), /未知键/u);
 	assert.throws(() => resolveConfig({ reviewAgentOptions: { maxTokens: 0 } }), /maxTokens/u);
+});
+
+test("review policy and path patterns are validated", () => {
+	assert.throws(() => resolveConfig({ reviewPolicy: "sometimes" }), /reviewPolicy/u);
+	assert.equal(resolveConfig({ reviewPolicy: "always" }).reviewPolicy, "always");
+	assert.throws(() => resolveConfig({ reviewProtectedPaths: "auth/" }), /字符串数组/u);
+	assert.throws(() => resolveConfig({ reviewLowRiskPaths: [1] }), /字符串数组/u);
+	assert.deepEqual(resolveConfig({ reviewProtectedPaths: ["", "auth/"] }).reviewProtectedPaths, ["auth/"]);
+	assert.throws(() => resolveConfig({ reviewScopedTimeoutMs: 0 }), /reviewScopedTimeoutMs/u);
+	assert.throws(() => resolveConfig({ reviewScopedTimeoutMs: 1.5 }), /reviewScopedTimeoutMs/u);
+	assert.equal(resolveConfig({ reviewScopedTimeoutMs: 1 }).reviewScopedTimeoutMs, 1);
 });
