@@ -117,9 +117,10 @@ PLAN 的审查需要用户命令：
 - `审查` → 模型调用 `review_plan`，提交 `basis`（可选）与 `findings`；每条 finding 必须有 `evidence`（命令输出或 `文件:行`），severity 为 `info|warning|blocker`。
 - `独立审查` → 插件启动全新只读审查子代理，父代理不能自填结论。
 - 审查完成会记录 `self`/`independent` 档位；留在 PLAN，是否修订、是否再审由用户决定。
+- 审查完成后模型必须用一条普通消息汇报结论（通过/阻断、blocker 摘要、下一步）；阻断时工具锁定，模型不应再调用工具。
 - 部署可用 `reviewMode: "auto-self"` 要求每次提交先完成自审才能批准；默认 `on-request`。
 
-**阻断**：任一 `blocker` 会结束当前 turn 并冻结 `propose_plan` 与自审路径，直到用户下一条消息。用户可回复：
+**阻断**：任一 `blocker` 会锁定工具并冻结 `propose_plan` 与自审路径，直到用户有效决定或模式切换；模型应在同一轮用普通消息汇报 blocker 摘要，然后等待用户。用户可回复：
 
 - `修改` → 模型修订后重新 `propose_plan`；计划阻断下与当前草稿同 hash 的原样重提会被拒绝；
 - `忽略阻断并执行` → 记录覆盖审计，批准并进入 EXECUTE；
@@ -142,8 +143,9 @@ PLAN 的审查需要用户命令：
 - `blockers=0` 时默认自审：`submit_review({ basis?, findings, focus? })`，每条 finding 必须有 `evidence`。进入 REVIEW 本身授权默认自审，不需要再发“审查”。
 - `独立审查` 后，模型调用 `submit_review` 时不传 findings，由插件启动全新审查员；未记录独立请求又没传 findings 时，错误会同时提示“自审请提交 findings；独立审查请让用户单独发送「独立审查」”。
 - `blockers>0` 时自审被禁：请回到规划、独立审查或忽略并留在审查，不能靠再跑一次自审清零。
-- 任一 blocker：记录审查结果与审计条目，**本轮结束**，会话留在 REVIEW；用户可 `回到规划`、`忽略并留在审查` 或 `独立审查`。
-- 无 blocker：结论为 `实施与规划完全匹配`，保持 REVIEW 只读。
+- 任一 blocker：记录审查结果与审计条目，工具锁定，模型立即用普通消息汇报；会话留在 REVIEW；用户可 `回到规划`、`忽略并留在审查` 或 `独立审查`。
+- 无 blocker：结论为 `实施与规划完全匹配`；审查完成后工具同样暂时锁定，模型先汇报，下一条用户消息或模式切换释放。
+- 审查结论以助手消息为主；工具卡片的 Output 只是展开后的人工兜底。
 - 没有计划正文时 `submit_review` 失败关闭；审查完成会替换旧的请求 notice；独立审查失败会保留 pending，可用 `取消审查` 解锁或重试。
 
 ## 状态与生命周期
@@ -153,7 +155,7 @@ PLAN 的审查需要用户命令：
 - **变更时机**：`/mode` 在 turn 进行中拒绝；文本命令立即生效；审查进行中拒绝批准/切换（`/mode off` 例外，会取消审查并丢弃在途结果）。
 - **子代理**：子会话只继承父会话的只读模式（父为 EXECUTE 或 OFF 时落到 RESEARCH），不继承 `planId`/`planApproved`/`contract`；父代理降级为只读时，存活子代理被钉为只读并清空 planId。
 - **fork**：fork 是新的会话 id；seeded fork 按新根处理并回到 RESEARCH，即使万一存在带批准的记录，EXECUTE 也会降为 PLAN。
-- **阻断冻结**：blocker 写入 `blockedAt` 并结束本轮；下一条用户消息解除冻结，但 `blockers`/`blockedHash` 仍在，自审路径被拒，直到修改后的新计划、独立审查或显式忽略/取消。
+- **阻断冻结**：blocker 写入 `blockedAt` 并锁定全部工具；模型立即用普通消息汇报，下一条有效决定或模式切换解除冻结，但 `blockers`/`blockedHash` 仍在，自审路径被拒，直到修改后的新计划、独立审查或显式忽略/取消。普通闲聊不会清空 `blockedAt`。
 
 ## 配置
 

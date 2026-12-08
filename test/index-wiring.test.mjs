@@ -242,7 +242,7 @@ test("propose_plan stores a no-file draft and the approval command enters EXECUT
 	assert.ok(mock.captured.events.some((entry) => entry.event === "sandbox/mode" && entry.payload.mode === "read-only"));
 });
 
-test("review entry and a self-review blocker end the turn, and 回到规划 returns to PLAN", async () => {
+test("review entry and a self-review blocker lock tools, and 回到规划 returns to PLAN", async () => {
 	const mock = await applied();
 	send(mock, "进入规划模式");
 	const propose = tool(mock, "propose_plan");
@@ -260,14 +260,17 @@ test("review entry and a self-review blocker end the turn, and 回到规划 retu
 		{ agent: mock.agent, concludeTurn: () => { concluded += 1; } }
 	);
 	assert.equal(result.accepted, false);
-	assert.equal(concluded, 1);
+	assert.equal(concluded, 0);
 	assert.match(mock.captured.section.text({ agent: mock.agent }), /自审被禁/u);
+	assert.match(mock.captured.section.text({ agent: mock.agent }), /汇报/u);
+	assert.match(mock.captured.guard({ agent: mock.agent, name: "read", arguments: { path: "a.ts" } }), /工具已锁定/u);
 	assert.match(status(mock), /阻断等待/u);
 	const blockedCommand = mock.captured.command.handler({ agent: mock.agent, rawInput: "execute" });
 	assert.equal(blockedCommand.kind, "error");
 	assert.match(blockedCommand.text, /阻断/u);
 	send(mock, "审查", "m-self-retry");
-	await assert.rejects(() => review.definition.execute({ findings: [] }, { agent: mock.agent }), /未处理阻断/u);
+	assert.match(mock.captured.guard({ agent: mock.agent, name: "read", arguments: { path: "a.ts" } }), /工具已锁定/u);
+	await assert.rejects(() => review.definition.execute({ findings: [] }, { agent: mock.agent }), /等待用户决定|未处理阻断/u);
 	send(mock, "回到规划", "m3");
 	assert.match(status(mock), /模式：PLAN/u);
 });
@@ -287,6 +290,10 @@ test("a requested self review records findings and keeps the draft", async () =>
 		{ agent: mock.agent }
 	);
 	assert.equal(result.status, "clear");
+	assert.match(mock.captured.section.text({ agent: mock.agent }), /汇报/u);
+	assert.match(mock.captured.guard({ agent: mock.agent, name: "read", arguments: { path: "a.ts" } }), /工具暂时锁定/u);
+	send(mock, "收到", "m-next");
+	assert.doesNotMatch(String(mock.captured.guard({ agent: mock.agent, name: "read", arguments: { path: "a.ts" } })), /工具暂时锁定/u);
 	assert.match(status(mock), /最近审查：自审/u);
 	send(mock, "进入执行模式", "m3");
 	assert.match(status(mock), /模式：EXECUTE/u);
@@ -325,7 +332,11 @@ test("a blocked plan review freezes plan tools until the next user message", asy
 		{ agent: mock.agent, concludeTurn: () => { concluded += 1; } }
 	);
 	assert.equal(result.status, "blocked");
-	assert.equal(concluded, 1);
+	assert.equal(concluded, 0);
+	assert.match(mock.captured.section.text({ agent: mock.agent }), /汇报/u);
+	assert.match(mock.captured.guard({ agent: mock.agent, name: "read", arguments: { path: "a.ts" } }), /工具已锁定/u);
+	send(mock, "审查", "m-self-review-after-block");
+	assert.match(mock.captured.guard({ agent: mock.agent, name: "read", arguments: { path: "a.ts" } }), /工具已锁定/u);
 	await assert.rejects(() => propose.definition.execute({ plan }, { agent: mock.agent }), /等待用户决定/u);
 	send(mock, "修改", "m3");
 	assert.match(status(mock), /已记录修改决定/u);
@@ -354,6 +365,7 @@ test("REVIEW→EXECUTE reuses the reviewed contract for a small fix", async () =
 	const review = tool(mock, "submit_review");
 	const passed = await review.definition.execute({ findings: [] }, { agent: mock.agent });
 	assert.equal(passed.accepted, true);
+	assert.match(mock.captured.guard({ agent: mock.agent, name: "read", arguments: { path: "a.ts" } }), /工具暂时锁定/u);
 	const back = mock.captured.command.handler({ agent: mock.agent, rawInput: "execute" });
 	assert.equal(back.kind, "success", back.text);
 	assert.match(status(mock), /模式：EXECUTE/u);
@@ -472,7 +484,9 @@ test("a blocker cannot be cleared by self review or an unchanged plan", async ()
 	assert.equal(blocked.status, "blocked");
 	assert.match(mock.captured.section.text({ agent: mock.agent }), /自审被禁/u);
 	send(mock, "审查", "m-again");
-	await assert.rejects(() => review.definition.execute({ findings: [] }, { agent: mock.agent }), /未处理阻断/u);
+	assert.match(mock.captured.guard({ agent: mock.agent, name: "read", arguments: { path: "a.ts" } }), /工具已锁定/u);
+	await assert.rejects(() => review.definition.execute({ findings: [] }, { agent: mock.agent }), /等待用户决定|未处理阻断/u);
+	send(mock, "修改", "m-revise");
 	await assert.rejects(() => propose.definition.execute({ plan: PLAN_TEXT }, { agent: mock.agent }), /相同/u);
 	send(mock, "进入研究模式", "m-research");
 	send(mock, "进入规划模式", "m-plan2");

@@ -12,6 +12,7 @@
 
 ### 审查生命周期
 
+- 审查结束不再调用 `concludeTurn` 静默结束回合；通过和阻断都加报告锁，模型先用普通消息汇报 blockers/findings，用户消息或模式切换后释放；阻断状态只由有效决定或模式切换解除。
 - 独立审查登记 activation 与 generation；`/mode off`/`取消审查` 会 dispose 审查员、递增 generation、丢弃在途结果。
 - 审查员子会话不再被置 OFF 或还原可写沙箱；取消后可重新进入。
 - 独立审查在 `manageSandbox:false` 且默认沙箱非只读时失败关闭。
