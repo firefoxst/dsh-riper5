@@ -2,7 +2,7 @@
 
 返回 [README](README.md)。
 
-## Unreleased
+## 0.8.1（2026-12-08）
 
 ### 文本与审查流程
 

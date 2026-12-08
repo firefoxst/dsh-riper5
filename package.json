@@ -1,6 +1,6 @@
 {
   "name": "dsh-riper5",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "RIPER-5 session state machine for DeepSeek Harness: storage-backed modes, a tool guard, a sandbox gate, and conversation-driven self/independent review.",
   "type": "module",
   "main": "lib/index.js",
